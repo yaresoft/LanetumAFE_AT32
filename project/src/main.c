@@ -49,8 +49,8 @@
 /* private variables ---------------------------------------------------------*/
 /* add user code begin private variables */
 volatile uint8_t spi_buffer[2048];
-__attribute__((aligned(4))) volatile  uint16_t adc1_buffer[2032];
-__attribute__((aligned(4))) volatile  uint16_t adc2_buffer[2032];
+__attribute__((aligned(4))) volatile  uint16_t adc1_buffer[2048];
+__attribute__((aligned(4))) volatile  uint16_t adc2_buffer[2048];
 /* add user code end private variables */
 
 /* private function prototypes --------------------------------------------*/

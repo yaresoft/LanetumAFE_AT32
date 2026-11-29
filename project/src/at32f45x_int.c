@@ -259,7 +259,7 @@ void DMA1_Channel1_IRQHandler(void)
     dma_flag_clear(DMA1_FDT1_FLAG);
     if(ADC_Capture_Ready1==0)
     {
-    	memcpy(&ADC_Capture[ADC_Capture_Index1*2032],&adc1_buffer[2032/2],2032);
+    	memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[2048/2],2048);
     	ADC_Capture_Index1++;
     	if(ADC_Capture_Index1==20)
 		{
@@ -277,7 +277,7 @@ void DMA1_Channel1_IRQHandler(void)
     dma_flag_clear(DMA1_HDT1_FLAG);
     if(ADC_Capture_Ready1==0)
 	{
-		memcpy(&ADC_Capture[ADC_Capture_Index1*2032],&adc1_buffer[0],2032);
+		memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[0],2048);
     	ADC_Capture_Index1++;
     	if(ADC_Capture_Index1==20)
 		{
@@ -319,7 +319,7 @@ void DMA1_Channel2_IRQHandler(void)
     dma_flag_clear(DMA1_FDT2_FLAG);
     if(ADC_Capture_Ready2==0)
 	{
-		memcpy(&ADC_Capture[ADC_Capture_Index2*2032+40640],&adc2_buffer[2032/2],2032);
+		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[2048/2],2048);
 		ADC_Capture_Index2++;
 		if(ADC_Capture_Index2==20)
 		{
@@ -337,7 +337,7 @@ void DMA1_Channel2_IRQHandler(void)
     dma_flag_clear(DMA1_HDT2_FLAG);
     if(ADC_Capture_Ready2==0)
 	{
-		memcpy(&ADC_Capture[ADC_Capture_Index2*2032+40640],&adc2_buffer[0],2032);
+		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[0],2048);
 		ADC_Capture_Index2++;
 		if(ADC_Capture_Index2==20)
 		{

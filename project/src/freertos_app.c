@@ -34,7 +34,7 @@ static QueueHandle_t g_job_queue;
 /* ===== 命令队列：spiTask 完成一帧 -> cmdProcessorTask 处理 ===== */
 #define CMD_QUEUE_DEPTH  3
 static QueueHandle_t g_cmd_queue;
-__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2032*40];
+__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2048*40];
 volatile int ADC_Capture_Index1=0;
 volatile int ADC_Capture_Index2=0;
 volatile int ADC_Capture_Ready1=0;
@@ -311,103 +311,7 @@ exit:
     return ret;
 }
 
-__attribute__((section(".ramfunc"), noinline))
-void split_copy_fast(const uint16_t * restrict src,
-                     uint16_t * restrict d1,
-                     uint16_t * restrict d2)
-{
-    const uint32_t * restrict s  = (const uint32_t *)src;
-    uint16_t * restrict p1 = d1;
-    uint16_t * restrict p2 = d2;
 
-    for (int i = 0; i < 508; i++) {
-        uint32_t v = *s++;          // 一次读 src[2i], src[2i+1]
-        *p1++ = (uint16_t)v;
-        *p2++ = (uint16_t)(v >> 16);
-    }
-}
-
-
-void split_copy_ptr(const uint16_t * restrict src,
-                    uint16_t * restrict d1,
-                    uint16_t * restrict d2)
-{
-    const uint16_t * restrict s  = src;
-    uint16_t * restrict p1 = d1;
-    uint16_t * restrict p2 = d2;
-
-    for (int i = 0; i < 508; i++) {
-        *p1++ = *s++;
-        *p2++ = *s++;
-    }
-}
-
-static inline void split_copy_32_inline(const uint16_t * restrict src,
-                                        uint16_t * restrict d1,
-                                        uint16_t * restrict d2)
-{
-    const uint32_t * restrict s  = (const uint32_t *)__builtin_assume_aligned(src, 4);
-    uint16_t * restrict p1 = d1;
-    uint16_t * restrict p2 = d2;
-
-    for (int i = 0; i < 508; i++) {
-        uint32_t v = *s++;
-        *p1++ = (uint16_t)v;
-        *p2++ = (uint16_t)(v >> 16);
-    }
-}
-static inline void split_copy_pkhbt(const uint16_t * restrict src,
-                                    uint16_t * restrict d1,
-                                    uint16_t * restrict d2)
-{
-    const uint32_t * restrict s  = (const uint32_t *)__builtin_assume_aligned(src, 4);
-    uint32_t * restrict p1 = (uint32_t *)__builtin_assume_aligned(d1, 4);
-    uint32_t * restrict p2 = (uint32_t *)__builtin_assume_aligned(d2, 4);
-
-    for (int k = 0; k < 254; k++) {
-        uint32_t v0 = *s++;
-        uint32_t v1 = *s++;
-        uint32_t r1, r2;
-        __asm volatile (
-            "pkhbt %0, %2, %3, lsl #16\n\t"
-            "pkhtb %1, %3, %2, asr #16"
-            : "=&r"(r1), "=&r"(r2) : "r"(v0), "r"(v1)
-        );
-        *p1++ = r1;
-        *p2++ = r2;
-    }
-}
-
-__attribute__((noinline))
-void split_copy_ldm_func(const uint16_t * restrict src,
-                         uint16_t * restrict d1,
-                         uint16_t * restrict d2)
-{
-    const uint32_t *s  = (const uint32_t *)__builtin_assume_aligned(src, 4);
-    uint32_t *p1 = (uint32_t *)__builtin_assume_aligned(d1, 4);
-    uint32_t *p2 = (uint32_t *)__builtin_assume_aligned(d2, 4);
-    uint32_t count = 127;
-
-    __asm__ volatile (
-        "1:\n\t"
-        "ldmia  %[s]!, {r4-r7}\n\t"
-        "pkhbt  r8, r4, r5, lsl #16\n\t"
-        "pkhbt  r9, r6, r7, lsl #16\n\t"
-        "pkhtb  r10, r5, r4, asr #16\n\t"
-        "pkhtb  r11, r7, r6, asr #16\n\t"
-        "stmia  %[p1]!, {r8-r9}\n\t"
-        "stmia  %[p2]!, {r10-r11}\n\t"
-        "subs   %[cnt], %[cnt], #1\n\t"
-        "bne    1b\n\t"
-        : [s]   "+r"(s),
-          [p1]  "+r"(p1),
-          [p2]  "+r"(p2),
-          [cnt] "+r"(count)
-        :
-        : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11",
-          "cc", "memory"
-    );
-}
 
 typedef uint32_t u32_alias
     __attribute__((__may_alias__));
@@ -481,9 +385,9 @@ void StartDefaultTask(void *pvParameters)
 //	for(int i=0;i<32;i++)
 //	{
 //		t=xTaskGetTickCount();
-//		flash_write(APP_BASE+i*2032,spi_resp_buffer,2032);
+//		flash_write(APP_BASE+i*2048,spi_resp_buffer,2048);
 //		t=xTaskGetTickCount()-t;
-//		printf("writing %d in %d ms\r\n", i*2032,t);
+//		printf("writing %d in %d ms\r\n", i*2048,t);
 //	}
 //	printf("flash write done\r\n");
 
@@ -872,7 +776,7 @@ void cmdProcessorTask(void *pvParameters)
 							if(packet->payload.offset+packet->payload.len<sizeof(ADC_Capture))
 							{
 								memcpy(packet->payload.data,&ADC_Capture[packet->payload.offset],packet->payload.len/2);
-								memcpy(&packet->payload.data[1016],&ADC_Capture[packet->payload.offset+40640],packet->payload.len/2);
+								memcpy(&packet->payload.data[1016],&ADC_Capture[packet->payload.offset+40960],packet->payload.len/2);
 							}
 							if(packet->payload.offset>=39624)
 							{
