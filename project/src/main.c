@@ -49,8 +49,8 @@
 /* private variables ---------------------------------------------------------*/
 /* add user code begin private variables */
 volatile uint8_t spi_buffer[2048];
-volatile uint16_t adc1_buffer[2032];
-volatile uint16_t adc2_buffer[2032];
+__attribute__((aligned(4))) volatile  uint16_t adc1_buffer[2032];
+__attribute__((aligned(4))) volatile  uint16_t adc2_buffer[2032];
 /* add user code end private variables */
 
 /* private function prototypes --------------------------------------------*/
@@ -60,7 +60,14 @@ volatile uint16_t adc2_buffer[2032];
 
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 0 */
+void DWT_Init(void)
+{
 
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+
+    DWT->CYCCNT = 0;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
 /* add user code end 0 */
 
 /**
@@ -184,6 +191,7 @@ int main(void)
 
   adc_flag_clear(ADC1, ADC_OCCO_FLAG | ADC_TCF_FLAG);
   adc_flag_clear(ADC2, ADC_OCCO_FLAG | ADC_TCF_FLAG);
+  DWT_Init();
   /* add user code end 2 */
 
   /* init freertos function. */

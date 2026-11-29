@@ -30,6 +30,13 @@ defined in linker script */
 .word  _sdata
 /* end address for the .data section. defined in linker script */
 .word  _edata
+/* start address for the initialization values of the .ramfunc section.
+defined in linker script */
+.word  _siramfunc
+/* start address for the .ramfunc section. defined in linker script */
+.word  _sramfunc
+/* end address for the .ramfunc section. defined in linker script */
+.word  _eramfunc
 /* start address for the .bss section. defined in linker script */
 .word  _sbss
 /* end address for the .bss section. defined in linker script */
@@ -77,7 +84,17 @@ LoopFillZerobss:
   ldr  r3, = _ebss
   cmp  r2, r3
   bcc  FillZerobss
-
+/* Copy the ramfunc segment initializers from flash to SRAM */
+  ldr  r0, =_siramfunc
+  ldr  r1, =_sramfunc
+  ldr  r2, =_eramfunc
+LoopCopyRamfuncInit:
+  cmp  r1, r2
+  bcs  LoopCopyRamfuncDone
+  ldr  r3, [r0], #4
+  str  r3, [r1], #4
+  b    LoopCopyRamfuncInit
+LoopCopyRamfuncDone:
 /* Call the clock system intitialization function.*/
   bl  SystemInit
 /* Call static constructors */

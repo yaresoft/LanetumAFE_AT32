@@ -101,7 +101,19 @@ SECTIONS
     KEEP (*(.fini_array*))
     PROVIDE_HIDDEN (__fini_array_end = .);
   } >FLASH
-
+ /* Runtime code: load from FLASH, run in RAM */
+  .ramfunc :
+  {
+    . = ALIGN(4);
+    __ramfunc_start__ = .;
+    *(.ramfunc)
+    *(.ramfunc*)
+    . = ALIGN(4);
+    __ramfunc_end__ = .;
+  } >RAM AT> FLASH
+  _siramfunc = LOADADDR(.ramfunc);
+  _sramfunc = __ramfunc_start__;
+  _eramfunc = __ramfunc_end__;
   /* used by the startup to initialize data */
   _sidata = LOADADDR(.data);
 

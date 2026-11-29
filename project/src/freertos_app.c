@@ -34,7 +34,7 @@ static QueueHandle_t g_job_queue;
 /* ===== 命令队列：spiTask 完成一帧 -> cmdProcessorTask 处理 ===== */
 #define CMD_QUEUE_DEPTH  3
 static QueueHandle_t g_cmd_queue;
-volatile uint8_t ADC_Capture[2032*40];
+__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2032*40];
 volatile int ADC_Capture_Index1=0;
 volatile int ADC_Capture_Index2=0;
 volatile int ADC_Capture_Ready1=0;
@@ -55,7 +55,7 @@ volatile int ADC_Overflow_Count2=0;
 
 /* private function prototypes --------------------------------------------*/
 /* add user code begin function prototypes */
-
+__attribute__((section(".ramfunc"), noinline)) void split_copy_fast(const uint16_t * restrict src, uint16_t * restrict d1, uint16_t * restrict d2);
 /* add user code end function prototypes */
 
 /* private user code ---------------------------------------------------------*/
@@ -311,6 +311,142 @@ exit:
     return ret;
 }
 
+__attribute__((section(".ramfunc"), noinline))
+void split_copy_fast(const uint16_t * restrict src,
+                     uint16_t * restrict d1,
+                     uint16_t * restrict d2)
+{
+    const uint32_t * restrict s  = (const uint32_t *)src;
+    uint16_t * restrict p1 = d1;
+    uint16_t * restrict p2 = d2;
+
+    for (int i = 0; i < 508; i++) {
+        uint32_t v = *s++;          // 一次读 src[2i], src[2i+1]
+        *p1++ = (uint16_t)v;
+        *p2++ = (uint16_t)(v >> 16);
+    }
+}
+
+
+void split_copy_ptr(const uint16_t * restrict src,
+                    uint16_t * restrict d1,
+                    uint16_t * restrict d2)
+{
+    const uint16_t * restrict s  = src;
+    uint16_t * restrict p1 = d1;
+    uint16_t * restrict p2 = d2;
+
+    for (int i = 0; i < 508; i++) {
+        *p1++ = *s++;
+        *p2++ = *s++;
+    }
+}
+
+static inline void split_copy_32_inline(const uint16_t * restrict src,
+                                        uint16_t * restrict d1,
+                                        uint16_t * restrict d2)
+{
+    const uint32_t * restrict s  = (const uint32_t *)__builtin_assume_aligned(src, 4);
+    uint16_t * restrict p1 = d1;
+    uint16_t * restrict p2 = d2;
+
+    for (int i = 0; i < 508; i++) {
+        uint32_t v = *s++;
+        *p1++ = (uint16_t)v;
+        *p2++ = (uint16_t)(v >> 16);
+    }
+}
+static inline void split_copy_pkhbt(const uint16_t * restrict src,
+                                    uint16_t * restrict d1,
+                                    uint16_t * restrict d2)
+{
+    const uint32_t * restrict s  = (const uint32_t *)__builtin_assume_aligned(src, 4);
+    uint32_t * restrict p1 = (uint32_t *)__builtin_assume_aligned(d1, 4);
+    uint32_t * restrict p2 = (uint32_t *)__builtin_assume_aligned(d2, 4);
+
+    for (int k = 0; k < 254; k++) {
+        uint32_t v0 = *s++;
+        uint32_t v1 = *s++;
+        uint32_t r1, r2;
+        __asm volatile (
+            "pkhbt %0, %2, %3, lsl #16\n\t"
+            "pkhtb %1, %3, %2, asr #16"
+            : "=&r"(r1), "=&r"(r2) : "r"(v0), "r"(v1)
+        );
+        *p1++ = r1;
+        *p2++ = r2;
+    }
+}
+
+__attribute__((noinline))
+void split_copy_ldm_func(const uint16_t * restrict src,
+                         uint16_t * restrict d1,
+                         uint16_t * restrict d2)
+{
+    const uint32_t *s  = (const uint32_t *)__builtin_assume_aligned(src, 4);
+    uint32_t *p1 = (uint32_t *)__builtin_assume_aligned(d1, 4);
+    uint32_t *p2 = (uint32_t *)__builtin_assume_aligned(d2, 4);
+    uint32_t count = 127;
+
+    __asm__ volatile (
+        "1:\n\t"
+        "ldmia  %[s]!, {r4-r7}\n\t"
+        "pkhbt  r8, r4, r5, lsl #16\n\t"
+        "pkhbt  r9, r6, r7, lsl #16\n\t"
+        "pkhtb  r10, r5, r4, asr #16\n\t"
+        "pkhtb  r11, r7, r6, asr #16\n\t"
+        "stmia  %[p1]!, {r8-r9}\n\t"
+        "stmia  %[p2]!, {r10-r11}\n\t"
+        "subs   %[cnt], %[cnt], #1\n\t"
+        "bne    1b\n\t"
+        : [s]   "+r"(s),
+          [p1]  "+r"(p1),
+          [p2]  "+r"(p2),
+          [cnt] "+r"(count)
+        :
+        : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11",
+          "cc", "memory"
+    );
+}
+
+typedef uint32_t u32_alias
+    __attribute__((__may_alias__));
+
+static void copy_adc_data(
+    void *dst,
+    const void *src,
+    uint32_t len)
+{
+    u32_alias *d = (u32_alias *)dst;
+    const u32_alias *s = (const u32_alias *)src;
+
+    uint32_t words = len >> 2;
+
+    while (words--)
+    {
+        *d++ = *s++;
+    }
+}
+
+
+#include <stdint.h>
+#include <stddef.h>
+
+#if !defined(__ARM_ARCH_7EM__)
+#error "This implementation requires ARM Cortex-M4 / ARMv7E-M"
+#endif
+
+/*
+ * Fast memcpy using LDMIA / STMIA
+ *
+ * Requirements:
+ *   - src and dst must be 4-byte aligned.
+ *   - Memory regions must not overlap (standard memcpy semantics).
+ *   - len can be any value.
+ *
+ * Copies 32 bytes per iteration.
+ */
+
 
 void StartDefaultTask(void *pvParameters)
 {
@@ -508,67 +644,7 @@ static error_status fw_page_stage(uint32_t off, const uint8_t *src, uint32_t len
 	return SUCCESS;
 }
 
-/**
-  * @brief worker function.
-  * @param  none
-  * @retval none
-  */
-void workerTask(void *pvParameters)
-{
-  /* add user code begin workerTask 0 */
-	uint8_t buffer[32];
-    Job_t job;
-  /* add user code end workerTask 0 */
 
-  /* add user code begin workerTask 2 */
-
-  /* add user code end workerTask 2 */
-
-  /* Infinite loop */
-  while(1)
-  {
-  /* add user code begin workerTask 1 */
-
-	if (xQueueReceive(g_job_queue, &job, portMAX_DELAY) != pdPASS)
-	 continue;
-
-	 error_status ret;
-	 if (job.type == JOB_ERASE) {
-		 ret = flash_erase(job.addr+APP_BASE, job.size);
-	 } else if (job.type == JOB_WRITE){
-		 /* 走页缓冲，避免每包触发扇区擦除；单位在 flash_write 内已按 half-word 处理 */
-		 ret = fw_page_stage(job.addr, (const uint8_t*) job.data, job.size);
-		 //ret = flash_write(job.addr+APP_BASE, (const uint8_t*) job.data, job.size/2);
-
-	 } else if (job.type == JOB_VERIFY){
-		 /* 先 flush 未满一页的尾部，再做哈希校验 */
-		 error_status st = fw_page_flush();
-		 if (st != SUCCESS) {
-			 ret = st;
-		 } else {
-			 ret = (fw_hash_verify(buffer) == 0) ? SUCCESS : ERROR;
-//            	 ret = SUCCESS;
-		 }
-
-	 } else if (job.type == JOB_RESET){
-		 vTaskDelay(100);
-		 NVIC_SystemReset();
-	 } else {
-		 ret = ERROR;
-	 }
-
-
-	 if (job.data) {
-		 vPortFree(job.data);
-		 job.data = NULL;
-	 }
-
-	 g_job_error = ret;
-	 g_job_state = (ret == SUCCESS) ? JOB_DONE : JOB_ERROR;
-
-  /* add user code end workerTask 1 */
-  }
-}
 void cmdProcessorTask(void *pvParameters)
 {
   /* add user code begin cmdProcessorTask 0 */
@@ -578,6 +654,9 @@ void cmdProcessorTask(void *pvParameters)
 	uint32_t* ptr=(uint32_t*)packet->payload.data;
 	uint16_t* adcdat1=(uint16_t*)ADC_Capture;
 	uint16_t* adcdat2=(uint16_t*)(&ADC_Capture[sizeof(ADC_Capture)/2]);
+	uint32_t start_cycle;
+	uint32_t cnt;
+	uint32_t min_cnt = 0xFFFFFFFF;
 	/* add user code end cmdProcessorTask 0 */
 
   /* add user code begin cmdProcessorTask 2 */
@@ -827,9 +906,33 @@ void cmdProcessorTask(void *pvParameters)
 //						adcdat2[i*2+0]=i;//meta->id*4+2;
 //						adcdat2[i*2+1]=10160-i;//meta->id*4+3;
 //					}
+//					__DSB();
+//					start_cycle = DWT->CYCCNT;
+////					for(int i=0;i<508;i++)
+////					{
+////						adcdat1[i]=adc1_buffer[i*2];
+////						adcdat2[i]=adc1_buffer[i*2+1];
+////					}
+//					split_copy_pkhbt(adc1_buffer,adcdat1,adcdat2);
+//					__DSB();
+//					cnt = DWT->CYCCNT-start_cycle;
 
-					ptr[0]=ADC_Overflow_Count1;
-					ptr[1]=ADC_Overflow_Count2;
+					for (int t = 0; t < 5; t++) {
+					    __DSB();
+					    uint32_t start = DWT->CYCCNT;
+					    split_copy_ldm_func(adc1_buffer, adcdat1, adcdat2);
+					    __DSB();
+					    uint32_t c = DWT->CYCCNT - start;
+					    ptr[t]=c;
+					    if (c < min_cnt) min_cnt = c;
+					}
+					__DSB();
+					start_cycle = DWT->CYCCNT;
+					memcpy(adcdat1,adc1_buffer,4064);
+					__DSB();
+					cnt = DWT->CYCCNT-start_cycle;
+					ptr[4]=cnt;
+					ptr[5]=0xFFFFFFFF;//ADC_Overflow_Count2;
 					LastCommand=AFE_ADC_OVF_CNT;
 					LastResponse=AFE_RESP_OK;
 					packet->sequence=packet->sequence+1;
@@ -917,7 +1020,67 @@ void spiTask(void *pvParameters)
 }
 
 
+/**
+  * @brief worker function.
+  * @param  none
+  * @retval none
+  */
+void workerTask(void *pvParameters)
+{
+  /* add user code begin workerTask 0 */
+	uint8_t buffer[32];
+    Job_t job;
+  /* add user code end workerTask 0 */
 
+  /* add user code begin workerTask 2 */
+
+  /* add user code end workerTask 2 */
+
+  /* Infinite loop */
+  while(1)
+  {
+  /* add user code begin workerTask 1 */
+
+	if (xQueueReceive(g_job_queue, &job, portMAX_DELAY) != pdPASS)
+	 continue;
+
+	 error_status ret;
+	 if (job.type == JOB_ERASE) {
+		 ret = flash_erase(job.addr+APP_BASE, job.size);
+	 } else if (job.type == JOB_WRITE){
+		 /* 走页缓冲，避免每包触发扇区擦除；单位在 flash_write 内已按 half-word 处理 */
+		 ret = fw_page_stage(job.addr, (const uint8_t*) job.data, job.size);
+		 //ret = flash_write(job.addr+APP_BASE, (const uint8_t*) job.data, job.size/2);
+
+	 } else if (job.type == JOB_VERIFY){
+		 /* 先 flush 未满一页的尾部，再做哈希校验 */
+		 error_status st = fw_page_flush();
+		 if (st != SUCCESS) {
+			 ret = st;
+		 } else {
+			 ret = (fw_hash_verify(buffer) == 0) ? SUCCESS : ERROR;
+//            	 ret = SUCCESS;
+		 }
+
+	 } else if (job.type == JOB_RESET){
+		 vTaskDelay(100);
+		 NVIC_SystemReset();
+	 } else {
+		 ret = ERROR;
+	 }
+
+
+	 if (job.data) {
+		 vPortFree(job.data);
+		 job.data = NULL;
+	 }
+
+	 g_job_error = ret;
+	 g_job_state = (ret == SUCCESS) ? JOB_DONE : JOB_ERROR;
+
+  /* add user code end workerTask 1 */
+  }
+}
 
 
 /* add user code begin 2 */
