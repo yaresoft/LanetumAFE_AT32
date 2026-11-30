@@ -151,6 +151,7 @@ extern volatile int ADC_Capture_Ready1;
 extern volatile int ADC_Capture_Ready2;
 extern volatile int ADC_Overflow_Count1;
 extern volatile int ADC_Overflow_Count2;
+void adc_dma_restart(void);
 /* add user code end 0 */
 
 void freertos_task_create(void);

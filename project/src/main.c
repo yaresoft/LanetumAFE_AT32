@@ -68,6 +68,22 @@ void DWT_Init(void)
     DWT->CYCCNT = 0;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
+
+void adc_dma_restart(void)
+{
+	dma_channel_enable(DMA1_CHANNEL1, FALSE);
+	dma_channel_enable(DMA1_CHANNEL2, FALSE);
+	wk_dma_channel_config(DMA1_CHANNEL1,
+	                        (uint32_t)&ADC1->odt,
+							(uint32_t)adc1_buffer,
+	                        sizeof(adc1_buffer)/sizeof(adc1_buffer[0]));
+	wk_dma_channel_config(DMA1_CHANNEL2,
+	                        (uint32_t)&ADC2->odt,
+							(uint32_t)adc2_buffer,
+							sizeof(adc2_buffer)/sizeof(adc1_buffer[0]));
+	dma_channel_enable(DMA1_CHANNEL1, TRUE);
+	dma_channel_enable(DMA1_CHANNEL2, TRUE);
+}
 /* add user code end 0 */
 
 /**

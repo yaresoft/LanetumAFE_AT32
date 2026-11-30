@@ -775,10 +775,12 @@ void cmdProcessorTask(void *pvParameters)
 
 							if(packet->payload.offset+packet->payload.len<sizeof(ADC_Capture))
 							{
-								memcpy(packet->payload.data,&ADC_Capture[packet->payload.offset],packet->payload.len/2);
-								memcpy(&packet->payload.data[1016],&ADC_Capture[packet->payload.offset+40960],packet->payload.len/2);
+								memcpy(&packet->payload.data[0],&ADC_Capture[packet->payload.offset],packet->payload.len/4);
+								memcpy(&packet->payload.data[508],&ADC_Capture[packet->payload.offset+20480],packet->payload.len/4);
+								memcpy(&packet->payload.data[1016],&ADC_Capture[packet->payload.offset+40960],packet->payload.len/4);
+								memcpy(&packet->payload.data[1524],&ADC_Capture[packet->payload.offset+40960+20480],packet->payload.len/4);
 							}
-							if(packet->payload.offset>=39624)
+							if(packet->payload.offset>=19812)
 							{
 								ADC_Capture_Ready1=0;
 								ADC_Capture_Ready2=0;

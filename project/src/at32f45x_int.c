@@ -233,6 +233,7 @@ void EXINT4_IRQHandler(void)
     /* add user code begin EXINT_LINE_4 */
     /* clear flag */
     exint_flag_clear(EXINT_LINE_4);
+    adc_dma_restart();
     /* add user code end EXINT_LINE_4 */ 
   }
 
@@ -252,24 +253,6 @@ void DMA1_Channel1_IRQHandler(void)
 
   /* add user code end DMA1_Channel1_IRQ 0 */
 
-  if(dma_interrupt_flag_get(DMA1_FDT1_FLAG) != RESET)
-  {   
-    /* add user code begin DMA1_FDT1_FLAG */
-    /* handle full data transfer and clear flag */
-    dma_flag_clear(DMA1_FDT1_FLAG);
-    if(ADC_Capture_Ready1==0)
-    {
-    	memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[2048/2],2048);
-    	ADC_Capture_Index1++;
-    	if(ADC_Capture_Index1==20)
-		{
-    		ADC_Capture_Ready1=1;
-    		ADC_Capture_Index1=0;
-		}
-    }
-    /* add user code end DMA1_FDT1_FLAG */ 
-  }
-
   if(dma_interrupt_flag_get(DMA1_HDT1_FLAG) != RESET)
   {   
     /* add user code begin DMA1_HDT1_FLAG */
@@ -277,7 +260,8 @@ void DMA1_Channel1_IRQHandler(void)
     dma_flag_clear(DMA1_HDT1_FLAG);
     if(ADC_Capture_Ready1==0)
 	{
-		memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[0],2048);
+		//memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[0],2048);
+		split_copy_ldm_func(&adc1_buffer[0],&ADC_Capture[ADC_Capture_Index1*1024],&ADC_Capture[ADC_Capture_Index1*1024+20480]);
     	ADC_Capture_Index1++;
     	if(ADC_Capture_Index1==20)
 		{
@@ -285,7 +269,26 @@ void DMA1_Channel1_IRQHandler(void)
 			ADC_Capture_Index1=0;
 		}
 	}
-    /* add user code end DMA1_HDT1_FLAG */ 
+    /* add user code end DMA1_HDT1_FLAG */
+  }
+
+  if(dma_interrupt_flag_get(DMA1_FDT1_FLAG) != RESET)
+  {   
+    /* add user code begin DMA1_FDT1_FLAG */
+    /* handle full data transfer and clear flag */
+    dma_flag_clear(DMA1_FDT1_FLAG);
+    if(ADC_Capture_Ready1==0)
+    {
+//    	memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[2048/2],2048);
+    	split_copy_ldm_func(&adc1_buffer[1024],&ADC_Capture[ADC_Capture_Index1*1024],&ADC_Capture[ADC_Capture_Index1*1024+20480]);
+    	ADC_Capture_Index1++;
+    	if(ADC_Capture_Index1==20)
+		{
+    		ADC_Capture_Ready1=1;
+    		ADC_Capture_Index1=0;
+		}
+    }
+    /* add user code end DMA1_FDT1_FLAG */
   }
 
   if(dma_interrupt_flag_get(DMA1_DTERR1_FLAG) != RESET)
@@ -312,23 +315,6 @@ void DMA1_Channel2_IRQHandler(void)
 
   /* add user code end DMA1_Channel2_IRQ 0 */
 
-  if(dma_interrupt_flag_get(DMA1_FDT2_FLAG) != RESET)
-  {   
-    /* add user code begin DMA1_FDT2_FLAG */
-    /* handle full data transfer and clear flag */
-    dma_flag_clear(DMA1_FDT2_FLAG);
-    if(ADC_Capture_Ready2==0)
-	{
-		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[2048/2],2048);
-		ADC_Capture_Index2++;
-		if(ADC_Capture_Index2==20)
-		{
-			ADC_Capture_Ready2=1;
-			ADC_Capture_Index2=0;
-		}
-	}
-    /* add user code end DMA1_FDT2_FLAG */ 
-  }
 
   if(dma_interrupt_flag_get(DMA1_HDT2_FLAG) != RESET)
   {   
@@ -337,7 +323,8 @@ void DMA1_Channel2_IRQHandler(void)
     dma_flag_clear(DMA1_HDT2_FLAG);
     if(ADC_Capture_Ready2==0)
 	{
-		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[0],2048);
+//		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[0],2048);
+		split_copy_ldm_func(&adc2_buffer[0],&ADC_Capture[ADC_Capture_Index2*1024+40960],&ADC_Capture[ADC_Capture_Index2*1024+20480+40960]);
 		ADC_Capture_Index2++;
 		if(ADC_Capture_Index2==20)
 		{
@@ -345,9 +332,27 @@ void DMA1_Channel2_IRQHandler(void)
 			ADC_Capture_Index2=0;
 		}
 	}
-    /* add user code end DMA1_HDT2_FLAG */ 
+    /* add user code end DMA1_HDT2_FLAG */
   }
 
+  if(dma_interrupt_flag_get(DMA1_FDT2_FLAG) != RESET)
+  {   
+    /* add user code begin DMA1_FDT2_FLAG */
+    /* handle full data transfer and clear flag */
+    dma_flag_clear(DMA1_FDT2_FLAG);
+    if(ADC_Capture_Ready2==0)
+	{
+//		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[2048/2],2048);
+		split_copy_ldm_func(&adc2_buffer[1024],&ADC_Capture[ADC_Capture_Index2*1024+40960],&ADC_Capture[ADC_Capture_Index2*1024+20480+40960]);
+		ADC_Capture_Index2++;
+		if(ADC_Capture_Index2==20)
+		{
+			ADC_Capture_Ready2=1;
+			ADC_Capture_Index2=0;
+		}
+	}
+    /* add user code end DMA1_FDT2_FLAG */
+  }
   if(dma_interrupt_flag_get(DMA1_DTERR2_FLAG) != RESET)
   {   
     /* add user code begin DMA1_DTERR2_FLAG */
