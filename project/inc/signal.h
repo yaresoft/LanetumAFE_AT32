@@ -54,6 +54,21 @@ extern "C" {
 #define DDC_NCO_DECIM           2
 #define DDC_CIC_STAGES          2       /* 2-stage CIC: gain 100       */
 #define DDC_CIC_DECIM           10
+
+/*
+ * CIC execution style.
+ *
+ *   0 = sample-by-sample cascade (baseline)
+ *   1 = 10-sample block update:
+ *           u1' = U1 + sum(a_i)
+ *           u2' = U2 + 10*U1 + sum((11-i)*a_i)
+ *       where a_i = s_i * (ADC_i - offset).  Identical modulo 2^32, but the
+ *       u1 -> u2 dependency chain is replaced by two independent
+ *       accumulations (sum and weighted_sum).
+ */
+#ifndef DDC_CIC_BLOCK_UPDATE
+#define DDC_CIC_BLOCK_UPDATE    0
+#endif
 #define DDC_CIC_DIFF_DELAY      1
 #define DDC_FIR_DECIM           2
 

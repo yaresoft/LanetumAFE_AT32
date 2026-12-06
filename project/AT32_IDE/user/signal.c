@@ -375,6 +375,65 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
         }                                                 \
     } while (0)
 
+#if DDC_CIC_BLOCK_UPDATE
+/*
+ * 10-sample block update of the two-stage integrator.
+ *
+ * a_i = s_i * (ADC_i - offset), i = 1..10
+ *   u1' = U1 + sum(a_i)
+ *   u2' = U2 + 10*U1 + sum((11-i)*a_i)
+ *
+ * This is algebraically identical to the sample-by-sample cascade modulo
+ * 2^32.  sum and wsum are unsigned so the wrap behaviour matches; the two
+ * accumulation chains are independent, which lets the CPU overlap them.
+ */
+#define DDC_CIC_BLOCK_TERM(idx, sgn, weight)                  \
+    do                                                        \
+    {                                                         \
+        int32_t ddc_v_ = (int32_t)(p)[(idx)] - adc_offset;    \
+        sum  += (uint32_t)((sgn) * ddc_v_);                   \
+        wsum += (uint32_t)((sgn) * (weight) * ddc_v_);        \
+    } while (0)
+
+#define DDC_CIC_BLOCK_GROUP(first_sign)                       \
+    do                                                        \
+    {                                                         \
+        uint32_t sum = 0;                                     \
+        uint32_t wsum = 0;                                    \
+        uint32_t u1_old = u1;                                 \
+        DDC_CIC_BLOCK_TERM(0,  +(first_sign), 10);            \
+        DDC_CIC_BLOCK_TERM(2,  -(first_sign),  9);            \
+        DDC_CIC_BLOCK_TERM(4,  +(first_sign),  8);            \
+        DDC_CIC_BLOCK_TERM(6,  -(first_sign),  7);            \
+        DDC_CIC_BLOCK_TERM(8,  +(first_sign),  6);            \
+        DDC_CIC_BLOCK_TERM(10, -(first_sign),  5);            \
+        DDC_CIC_BLOCK_TERM(12, +(first_sign),  4);            \
+        DDC_CIC_BLOCK_TERM(14, -(first_sign),  3);            \
+        DDC_CIC_BLOCK_TERM(16, +(first_sign),  2);            \
+        DDC_CIC_BLOCK_TERM(18, -(first_sign),  1);            \
+        p += 2 * DDC_CIC_DECIM;                               \
+        u1 = u1_old + sum;                                    \
+        u2 = u2 + 10u * u1_old + wsum;                        \
+        {                                                     \
+            uint32_t c1 = u2 - ud1;  ud1 = u2;                \
+            uint32_t c2 = c1 - ud2;  ud2 = c1;                \
+            int32_t  y  = (int32_t)c2;                        \
+            int32_t  v  = (y + (1 << (DDC_CIC_TO_FIR_SHIFT - 1))) \
+                          >> DDC_CIC_TO_FIR_SHIFT;            \
+            cic_dst[g] = ddc_sat16(v);                        \
+        }                                                     \
+    } while (0)
+
+#define DDC_CIC_BLOCK_RUN(first_sign)                         \
+    do                                                        \
+    {                                                         \
+        for (g = 0; g < DDC_CIC_OUTPUT_SAMPLES; g++)          \
+        {                                                     \
+            DDC_CIC_BLOCK_GROUP(first_sign);                  \
+        }                                                     \
+    } while (0)
+#endif /* DDC_CIC_BLOCK_UPDATE */
+
 /* ------------------------------------------------------------------------- */
 /* FIR accelerator                                                           */
 /* ------------------------------------------------------------------------- */
@@ -537,6 +596,16 @@ DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
          * I[m] = (-1)^m x[2m]      -> first I sign is +
          * Q[m] = -(-1)^m x[2m+1]   -> first Q sign is -
          */
+#if DDC_CIC_BLOCK_UPDATE
+        if (comp == 0)
+        {
+            DDC_CIC_BLOCK_RUN(+1);
+        }
+        else
+        {
+            DDC_CIC_BLOCK_RUN(-1);
+        }
+#else
         if (comp == 0)
         {
             DDC_CIC_RUN(+1);
@@ -545,6 +614,7 @@ DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
         {
             DDC_CIC_RUN(-1);
         }
+#endif
 
         st->cic_integrator[comp][0] = (int32_t)u1;
         st->cic_integrator[comp][1] = (int32_t)u2;
