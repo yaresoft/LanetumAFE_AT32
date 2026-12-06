@@ -18,6 +18,7 @@
 #include "event_groups.h"
 #include "wk_system.h"
 #include "mem.h"
+#include "signal.h"
 
 /* private includes -------------------------------------------------------------*/
 /* add user code begin private includes */
