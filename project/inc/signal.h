@@ -6,7 +6,7 @@
  *
  *  Digital Down Converter (DDC) for the Lanetum AFE.
  *
- *  Pipeline:  NCO (Fs/4) /2  ->  2-stage CIC /10  ->  81-tap FIR /2
+ *  Pipeline:  NCO (Fs/4) /2  ->  2-stage CIC /10  ->  49-tap FIR /2
  *
  *  The module is stateful: every call consumes exactly 640 ADC samples per
  *  channel and produces exactly 16 complex I/Q samples per channel.  All
@@ -49,7 +49,7 @@ extern "C" {
 #define DDC_CHANNELS            4
 #define DDC_INPUT_SAMPLES       640
 #define DDC_OUTPUT_SAMPLES      16
-#define DDC_FIR_TAPS            81
+#define DDC_FIR_TAPS            49
 
 #define DDC_NCO_DECIM           2
 #define DDC_CIC_STAGES          2       /* 2-stage CIC: gain 100       */
@@ -92,8 +92,8 @@ extern "C" {
 /*
  * FIR history layout.
  *
- * Custom engine: 82 previous samples followed by the 32 current CIC samples
- * (114 entries).  A window for output j starts at index 2 + 2*j, keeping all
+ * Custom engine: 50 previous samples followed by the 32 current CIC samples
+ * (82 entries).  A window for output j starts at index 2 + 2*j, keeping all
  * 32-bit pair loads word aligned.
  *
  * CMSIS engine: arm_fir_decimate_q15 expects 80 previous samples followed by
@@ -101,17 +101,23 @@ extern "C" {
  * compacts the state itself.
  */
 #if DDC_FIR_ENGINE_CMSIS
-#define DDC_FIR_HISTORY_LEN     112     /* 80 previous + 32 current    */
-#define DDC_FIR_NEW_OFFSET      80      /* library pStateCur offset    */
-#define DDC_FIR_KEEP            80
-#define DDC_FIR_COMPACT_SRC     32
+#define DDC_FIR_HISTORY_LEN     (DDC_FIR_TAPS + DDC_CIC_OUTPUT_SAMPLES - 1)
+#define DDC_FIR_NEW_OFFSET      (DDC_FIR_TAPS - 1)
+#define DDC_FIR_KEEP            (DDC_FIR_TAPS + DDC_CIC_OUTPUT_SAMPLES - 1)
+#define DDC_FIR_COMPACT_SRC     DDC_CIC_OUTPUT_SAMPLES
 #else
-#define DDC_FIR_HISTORY_LEN     114     /* 82 previous + 32 current    */
-#define DDC_FIR_NEW_OFFSET      82      /* first new sample            */
-#define DDC_FIR_KEEP            82      /* samples retained per block  */
-#define DDC_FIR_COMPACT_SRC     32      /* first sample to retain      */
+/*
+ * Custom layout: TAPS+1 previous samples followed by the 32 current CIC
+ * samples.  The +1 keeps the first window start at index 2, so all 32-bit
+ * pair loads stay word aligned.  For 49 taps: 50 old + 32 new = 82 entries.
+ */
+#define DDC_FIR_HISTORY_LEN     (DDC_FIR_TAPS + DDC_CIC_OUTPUT_SAMPLES + 1)
+#define DDC_FIR_NEW_OFFSET      (DDC_FIR_TAPS + 1)
+#define DDC_FIR_KEEP            (DDC_FIR_TAPS + 1)
+#define DDC_FIR_COMPACT_SRC     DDC_CIC_OUTPUT_SAMPLES
 #endif
-#define DDC_FIR_PAIRS           20      /* 40 taps per half / 2        */
+#define DDC_FIR_CENTER          (DDC_FIR_TAPS / 2)
+#define DDC_FIR_PAIRS           ((DDC_FIR_TAPS - 1) / 4)
 
 /*
  * ADC mid-scale.  Override on the compiler command line when the board
@@ -209,7 +215,7 @@ typedef struct
     /*
      * FIR history: [I/Q][DDC_FIR_HISTORY_LEN].
      * The field order above puts this array on a 4-byte boundary, and the
-     * length 114 is even, so both rows are word aligned.
+     * length 82 is even, so both rows are word aligned.
      */
     int16_t fir_history[2][DDC_FIR_HISTORY_LEN];
 
@@ -234,7 +240,7 @@ extern ddc_state_t ddc_state;
 typedef struct
 {
     uint32_t nco_cic;   /* stage 1 + 2: NCO /2 and CIC /10        */
-    uint32_t fir;       /* stage 3: 81-tap FIR /2                 */
+    uint32_t fir;       /* stage 3: 49-tap FIR /2                 */
     uint32_t compact;   /* FIR history compaction                 */
     uint32_t total;     /* complete DDC_ProcessBench() call       */
 } ddc_bench_cycles_t;

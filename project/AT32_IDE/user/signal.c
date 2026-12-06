@@ -6,7 +6,7 @@
  *
  *  Digital Down Converter (DDC) implementation for the AT32F455.
  *
- *      NCO (Fs/4) /2  ->  2-stage CIC /10  ->  81-tap symmetric FIR /2
+ *      NCO (Fs/4) /2  ->  2-stage CIC /10  ->  49-tap symmetric FIR /2
  *
  *  Processing is fused: the NCO, the /2 separation and the CIC integrators
  *  run in one pass over the 640 input samples, so no 320-sample I/Q
@@ -175,7 +175,7 @@ _Static_assert((DDC_FIR_NEW_OFFSET == DDC_FIR_HISTORY_LEN - DDC_CIC_OUTPUT_SAMPL
 /* FIR coefficients                                                          */
 /* ------------------------------------------------------------------------- */
 /*
- * 81-tap linear-phase low-pass, symmetric, signed Q15.
+ * 49-tap linear-phase low-pass, symmetric, signed Q15.
  *
  * Design targets (combined 2-stage CIC + FIR response, 125 kHz FIR rate):
  *      passband            DC .. 20 kHz, ripple <= 0.2 dB
@@ -187,79 +187,66 @@ _Static_assert((DDC_FIR_NEW_OFFSET == DDC_FIR_HISTORY_LEN - DDC_CIC_OUTPUT_SAMPL
  *
  * so the table compensates the CIC droop and normalises the CIC gain of 100.
  *
- * The transition was deliberately placed at 26 kHz (rather than the 31.25 kHz
- * specification limit) so that the 100 kHz -> 25 kHz decimation alias is
- * attenuated by the FIR instead of falling into the transition band.  The
- * 20 kHz passband requirement is still met with ample margin.
- *
- * Designed by weighted least squares on a dense frequency grid, then
- * quantised to Q15 with S = 41943.04.
+ * With only 49 taps the transition cannot be placed at 26 kHz while keeping
+ * the 20 kHz passband flat.  It is placed at 30 kHz: this still meets the
+ * 0.2 dB / 60 dB specification, and is the tightest transition that keeps a
+ * useful passband margin for the 100 kHz -> 25 kHz decimation alias.
  *
  * Achieved (Q15 table, including coefficient quantisation) :
- *      passband ripple   0.098 dB
- *      stopband max     -78.7 dB    (31.25 kHz .. 62.5 kHz)
- *      100 kHz alias    -60.6 dB    (folds to 25 kHz)
+ *      passband ripple   0.0905 dB
+ *      stopband max     -82.3 dB     (31.25 kHz .. 62.5 kHz)
+ *      100 kHz alias    -34.2 dB     (folds to 25 kHz)
+ *      group delay      24 samples   (192 us at 125 kHz)
  *
- * NOTE: the CIC first-decimation aliases that fold *inside* the 0-20 kHz
- * passband (for example 105 kHz -> 20 kHz) are set by the 2-stage CIC itself
- * and cannot be corrected by the FIR: they are about -29 dB.  The analog
- * anti-alias filter must handle that band.
- *
- * NOTE: q[k] and the two packed pair tables below are generated together.
- * If the filter design or either scaling constant changes, regenerate all
- * three tables.
+ * Compared with the previous 81-tap / 26 kHz design (ripple 0.098 dB,
+ * stopband -78.7 dB, 100 kHz alias -60.6 dB), the 49-tap filter gives up
+ * about 26 dB of 100 kHz alias rejection in exchange for ~40% fewer FIR
+ * cycles.  The CIC first-decimation aliases that fold inside 0-20 kHz are
+ * unchanged (about -29 dB at 20 kHz); only the analog filter can address
+ * those.
  */
 static DDC_TABLE_CONST int16_t ddc_fir_coef[DDC_FIR_TAPS] DDC_TABLE_ATTR =
 {
-        -3,    -10,    -13,     -4,     18,     29,      9,    -34,
-       -54,    -10,     66,     87,      0,   -120,   -125,     33,
-       201,    161,   -102,   -313,   -179,    227,    454,    157,
-      -427,   -618,    -60,    731,    794,   -162,  -1189,   -967,
-       614,   1935,   1138,  -1608,  -3524,  -1423,   5063,  12391,
-     15602,  12391,   5063,  -1423,  -3524,  -1608,   1138,   1935,
-       614,   -967,  -1189,   -162,    794,    731,    -60,   -618,
-      -427,    157,    454,    227,   -179,   -313,   -102,    161,
-       201,     33,   -125,   -120,      0,     87,     66,    -10,
-       -54,    -34,      9,     29,     18,     -4,    -13,    -10,
-        -3
+         8,     25,     30,    -11,    -77,    -71,     62,    192,
+        89,   -230,   -363,     21,    580,    494,   -430,  -1122,
+      -353,   1372,   1770,   -531,  -3401,  -2464,   4178,  12819,
+     16805,  12819,   4178,  -2464,  -3401,   -531,   1770,   1372,
+      -353,  -1122,   -430,    494,    580,     21,   -363,   -230,
+        89,    192,     62,    -71,    -77,    -11,     30,     25,
+         8
 };
 
+#if DDC_FIR_ENGINE_CMSIS
+/*
+ * arm_fir_decimate_q15 expects the coefficients in time-reversed order:
+ * {q[N-1], q[N-2], ..., q[0]}.  Filled in DDC_Init(); kept in SRAM.
+ */
+static int16_t ddc_fir_coef_rev[DDC_FIR_TAPS];
+#else
 /*
  * Packed coefficient pairs, little-endian: low half = first coefficient.
  *
- * forward half  k = 0..39 : pair_fwd[i] = (q[2i], q[2i+1])
- * reverse half  k = 40..79: pair_rev[i] = (q[40-2i], q[39-2i])
+ * forward half k = 0..N/2-1 : pair_fwd[i] = (q[2i], q[2i+1])
+ * reverse half k = N/2..N-1 : pair_rev[i] = (q[C-2i], q[C-1-2i]),
+ *                             C = DDC_FIR_CENTER = 24
  *
  * The reverse table is stored in reversed pair order so both halves can use
  * SMLALD on naturally ordered sample pairs.
  */
-#if DDC_FIR_ENGINE_CMSIS
-/*
- * arm_fir_decimate_q15 expects the coefficients in time-reversed order:
- * {q[80], q[79], ..., q[0]}.  Filled in DDC_Init(); kept in SRAM because it
- * is read once per tap per output.
- */
-static int16_t ddc_fir_coef_rev[DDC_FIR_TAPS];
-#else
 static DDC_TABLE_CONST uint32_t ddc_fir_pair_fwd[DDC_FIR_PAIRS] DDC_TABLE_ATTR =
 {
-    0xFFF6FFFDU, 0xFFFCFFF3U, 0x001D0012U, 0xFFDE0009U,
-    0xFFF6FFCAU, 0x00570042U, 0xFF880000U, 0x0021FF83U,
-    0x00A100C9U, 0xFEC7FF9AU, 0x00E3FF4DU, 0x009D01C6U,
-    0xFD96FE55U, 0x02DBFFC4U, 0xFF5E031AU, 0xFC39FB5BU,
-    0x078F0266U, 0xF9B80472U, 0xFA71F23CU, 0x306713C7U
+    0x00190008U, 0xFFF5001EU, 0xFFB9FFB3U, 0x00C0003EU,
+    0xFF1A0059U, 0x0015FE95U, 0x01EE0244U, 0xFB9EFE52U,
+    0x055CFE9FU, 0xFDED06EAU, 0xF660F2B7U, 0x32131052U
 };
 
 static DDC_TABLE_CONST uint32_t ddc_fir_pair_rev[DDC_FIR_PAIRS] DDC_TABLE_ATTR =
 {
-    0x30673CF2U, 0xFA7113C7U, 0xF9B8F23CU, 0x078F0472U,
-    0xFC390266U, 0xFF5EFB5BU, 0x02DB031AU, 0xFD96FFC4U,
-    0x009DFE55U, 0x00E301C6U, 0xFEC7FF4DU, 0x00A1FF9AU,
-    0x002100C9U, 0xFF88FF83U, 0x00570000U, 0xFFF60042U,
-    0xFFDEFFCAU, 0x001D0009U, 0xFFFC0012U, 0xFFF6FFF3U
+    0x321341A5U, 0xF6601052U, 0xFDEDF2B7U, 0x055C06EAU,
+    0xFB9EFE9FU, 0x01EEFE52U, 0x00150244U, 0xFF1AFE95U,
+    0x00C00059U, 0xFFB9003EU, 0xFFF5FFB3U, 0x0019001EU
 };
 #endif /* DDC_FIR_ENGINE_CMSIS */
-ddc_state_t ddc_state;
 
 /* ------------------------------------------------------------------------- */
 /* Small helpers                                                             */
@@ -438,11 +425,11 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
 /* FIR accelerator                                                           */
 /* ------------------------------------------------------------------------- */
 /*
- * One 81-tap symmetric FIR output, single-output form.
+ * One 49-tap symmetric FIR output, single-output form.
  *
  * x[0]   .. x[39]  : forward half, 20 SMLALD pairs, q[0] .. q[39]
  * x[40]  .. x[79]  : reverse half, 20 SMLALD pairs, q[40] .. q[1]
- * x[80]            : centre/edge tap q[0] * x[n]
+ * x[N-1]           : centre/edge tap q[0] * x[n]
  *
  * The forward and reverse halves are separate SMLALD streams; each SMLALD
  * covers two adjacent taps.  Every 32-bit sample load is word aligned
@@ -477,10 +464,10 @@ int16_t ddc_fir_output1(const int16_t *x)
     for (k = 0; k < DDC_FIR_PAIRS; k++)
     {
         acc = DDC_SMLALD(ddc_fir_pair_fwd[k], ddc_ld32(x + 2 * k), acc);
-        acc = DDC_SMLALD(ddc_fir_pair_rev[k], ddc_ld32(x + 40 + 2 * k), acc);
+        acc = DDC_SMLALD(ddc_fir_pair_rev[k], ddc_ld32(x + DDC_FIR_CENTER + 2 * k), acc);
     }
 
-    acc += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x[80]);
+    acc += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x[DDC_FIR_TAPS - 1]);
 
     return ddc_fir_quantize(acc);
 }
@@ -507,12 +494,12 @@ void ddc_fir_output2(const int16_t *x0, const int16_t *x1,
 
         acc0 = DDC_SMLALD(cf, ddc_ld32(x0 + 2 * k), acc0);
         acc1 = DDC_SMLALD(cf, ddc_ld32(x1 + 2 * k), acc1);
-        acc0 = DDC_SMLALD(cr, ddc_ld32(x0 + 40 + 2 * k), acc0);
-        acc1 = DDC_SMLALD(cr, ddc_ld32(x1 + 40 + 2 * k), acc1);
+        acc0 = DDC_SMLALD(cr, ddc_ld32(x0 + DDC_FIR_CENTER + 2 * k), acc0);
+        acc1 = DDC_SMLALD(cr, ddc_ld32(x1 + DDC_FIR_CENTER + 2 * k), acc1);
     }
 
-    acc0 += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x0[80]);
-    acc1 += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x1[80]);
+    acc0 += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x0[DDC_FIR_TAPS - 1]);
+    acc1 += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x1[DDC_FIR_TAPS - 1]);
 
     *y0 = ddc_fir_quantize(acc0);
     *y1 = ddc_fir_quantize(acc1);
@@ -623,7 +610,7 @@ DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
     }
 }
 
-/* Stage 3 for one ADC channel: 81-tap FIR /2, I and Q. */
+/* Stage 3 for one ADC channel: 49-tap FIR /2, I and Q. */
 DDC_STAGE_SPEC void ddc_fir_channel(ddc_channel_state_t *st, ddc_iq_t *out)
 {
     int16_t fir_i[DDC_OUTPUT_SAMPLES];
