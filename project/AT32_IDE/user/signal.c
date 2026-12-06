@@ -24,6 +24,14 @@
 #include <stddef.h>
 #include <string.h>
 
+/*
+ * The cycle budget assumes an optimised build.  The AT32 IDE Debug profile
+ * defaults to -O0, which is several times slower for this module.
+ */
+#if defined(__GNUC__) && !defined(__OPTIMIZE__) && !defined(DDC_NO_OPT_WARNING)
+#warning "DDC: build with -O2 or -O3; -O0 does not meet the cycle budget"
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* Cortex-M4 DSP support                                                     */
 /* ------------------------------------------------------------------------- */
@@ -34,26 +42,84 @@
 #define DDC_HAVE_CMSIS_DSP  0
 #endif
 
+#if DDC_FIR_ENGINE_CMSIS
+#include "arm_math.h"
+#endif
+
+/*
+ * Placement of the FIR tables and stage kernels.
+ *
+ * The tables are read-only, but they may be placed in SRAM to avoid flash
+ * data wait states.  The stage kernels may be placed in SRAM to avoid flash
+ * instruction wait states.  Both choices are compile-time selectable because
+ * on this board SRAM code is measurably SLOWER than flash code (the custom
+ * memcpy in mem.c showed the same): instruction fetch from SRAM competes
+ * with the ADC/SPI DMA traffic and the filter state, while flash code uses
+ * the I-bus/ART.  Keep DDC_STAGES_IN_RAM=0 and treat
+ * DDC_FIR_TABLES_IN_RAM as an isolated data-placement experiment.
+ */
+#if DDC_FIR_TABLES_IN_RAM
+#if defined(__GNUC__)
+#define DDC_TABLE_ATTR __attribute__((section(".data")))
+#else
+#define DDC_TABLE_ATTR
+#endif
+#define DDC_TABLE_CONST
+#else
+#define DDC_TABLE_ATTR
+#define DDC_TABLE_CONST const
+#endif
+
+#if DDC_STAGES_IN_RAM && DDC_HAVE_CMSIS_DSP
+#define DDC_STAGE_SPEC static __attribute__((section(".ramfunc"), noinline))
+#else
+#define DDC_STAGE_SPEC static inline __attribute__((always_inline))
+#endif
+
+/* FIR pair-loop unroll hint (see DDC_FIR_UNROLL in signal.h). */
+#if defined(__GNUC__)
+#if DDC_FIR_UNROLL <= 1
+#define DDC_FIR_UNROLL_PRAGMA _Pragma("GCC unroll 1")
+#elif DDC_FIR_UNROLL <= 4
+#define DDC_FIR_UNROLL_PRAGMA _Pragma("GCC unroll 4")
+#elif DDC_FIR_UNROLL <= 10
+#define DDC_FIR_UNROLL_PRAGMA _Pragma("GCC unroll 10")
+#else
+#define DDC_FIR_UNROLL_PRAGMA _Pragma("GCC unroll 20")
+#endif
+#else
+#define DDC_FIR_UNROLL_PRAGMA
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* Fixed-point scaling                                                       */
 /* ------------------------------------------------------------------------- */
 /*
  * CIC output scaling before the FIR.
  *
- * The CIC is now 2-stage, so its DC gain is R^2 = 100 (not 1000).  The
- * offset-corrected ADC input is bounded by +/-2048, so the CIC output is
- * bounded by +/-204,800.  A shift of 3 maps that to +/-25,600, which fits
- * int16 without saturation (the clamp is kept as a defensive guard for
- * non-nominal input levels).
+ * The CIC is 2-stage, so its DC gain is R^2 = 100.  The offset-corrected ADC
+ * input is bounded by +/-2048, so the CIC output is bounded by +/-204,800.
+ *
+ *   custom engine: shift 3 -> +/-25,600, FIR coefficient sum ~41,928,
+ *                  output shift 19.
+ *   CMSIS engine : shift 7 -> +/-1,600,  arm_fir_decimate_q15 applies
+ *                  >>15 internally, so the same coefficient table gives
+ *                  unity gain.
+ *
+ * Both paths map the full-scale input to the same DDC output amplitude.
  */
+#if DDC_FIR_ENGINE_CMSIS
+#define DDC_CIC_TO_FIR_SHIFT    7
+#else
 #define DDC_CIC_TO_FIR_SHIFT    3
+#endif
 
 /*
- * FIR output scaling.
+ * FIR output scaling (custom engine only).
  *
- * The FIR coefficients below are Q15 values of a normalised low-pass filter
- * h[k] (DC gain 1) that also compensates the 2-stage CIC droop.  They are
- * scaled by
+ * The FIR coefficients are Q15 values of a normalised low-pass filter h[k]
+ * (DC gain 1) that also compensates the 2-stage CIC droop.  They are scaled
+ * by
  *
  *      S = 2^DDC_FIR_OUT_SHIFT * 2^DDC_CIC_TO_FIR_SHIFT / DDC_CIC_GAIN
  *        = 2^19 * 2^3 / 100
@@ -64,12 +130,18 @@
  *
  *      y = (sum q[k] * (CIC >> 3) + 2^18) >> 19
  *
- * has unity gain from the offset-corrected ADC input to the DDC output.
- * The 64-bit accumulator is still required: the worst-case magnitude is
- * about 2.2e9, which is just above the signed 32-bit range.
+ * has unity gain.  The CMSIS engine uses the same table with CIC>>7 and its
+ * internal >>15, which gives the same unity gain.
+ *
+ * The 64-bit accumulator is required in both cases: the custom worst case
+ * is about 2.2e9, just above the signed 32-bit range.
  */
 #define DDC_FIR_OUT_SHIFT       19
 #define DDC_CIC_GAIN            100
+
+#if DDC_FIR_ENGINE_CMSIS && !DDC_HAVE_CMSIS_DSP
+#error "DDC_FIR_ENGINE_CMSIS requires a Cortex-M build with CMSIS-DSP"
+#endif
 
 _Static_assert((DDC_IQ_SAMPLES == (DDC_INPUT_SAMPLES / DDC_NCO_DECIM)),
                "I/Q sample count mismatch");
@@ -77,18 +149,27 @@ _Static_assert((DDC_CIC_OUTPUT_SAMPLES == (DDC_IQ_SAMPLES / DDC_CIC_DECIM)),
                "CIC output count mismatch");
 _Static_assert((DDC_OUTPUT_SAMPLES == (DDC_CIC_OUTPUT_SAMPLES / DDC_FIR_DECIM)),
                "FIR output count mismatch");
-_Static_assert((DDC_FIR_HISTORY_LEN == DDC_FIR_KEEP + DDC_CIC_OUTPUT_SAMPLES),
-               "FIR history layout mismatch");
-_Static_assert((DDC_FIR_COMPACT_SRC == DDC_FIR_HISTORY_LEN - DDC_FIR_KEEP),
-               "FIR compaction source mismatch");
-_Static_assert((DDC_FIR_NEW_OFFSET == DDC_FIR_HISTORY_LEN - DDC_CIC_OUTPUT_SAMPLES),
-               "FIR new-sample offset mismatch");
 _Static_assert((DDC_FIR_HISTORY_LEN % 2) == 0,
                "FIR history length must be even for word-aligned rows");
 _Static_assert((offsetof(ddc_channel_state_t, fir_history) % 4) == 0,
                "FIR history must be word aligned");
 _Static_assert((sizeof(ddc_state_t) % sizeof(uint32_t)) == 0,
                "DDC state size must be a whole number of words");
+
+#if DDC_FIR_ENGINE_CMSIS
+_Static_assert((DDC_FIR_HISTORY_LEN ==
+                (DDC_FIR_TAPS + DDC_CIC_OUTPUT_SAMPLES - 1)),
+               "CMSIS FIR state length must be numTaps+blockSize-1");
+_Static_assert((DDC_FIR_NEW_OFFSET == (DDC_FIR_TAPS - 1)),
+               "CMSIS FIR new-sample offset mismatch");
+#else
+_Static_assert((DDC_FIR_HISTORY_LEN == DDC_FIR_KEEP + DDC_CIC_OUTPUT_SAMPLES),
+               "FIR history layout mismatch");
+_Static_assert((DDC_FIR_COMPACT_SRC == DDC_FIR_HISTORY_LEN - DDC_FIR_KEEP),
+               "FIR compaction source mismatch");
+_Static_assert((DDC_FIR_NEW_OFFSET == DDC_FIR_HISTORY_LEN - DDC_CIC_OUTPUT_SAMPLES),
+               "FIR new-sample offset mismatch");
+#endif
 
 /* ------------------------------------------------------------------------- */
 /* FIR coefficients                                                          */
@@ -128,7 +209,7 @@ _Static_assert((sizeof(ddc_state_t) % sizeof(uint32_t)) == 0,
  * If the filter design or either scaling constant changes, regenerate all
  * three tables.
  */
-static const int16_t ddc_fir_coef[DDC_FIR_TAPS] =
+static DDC_TABLE_CONST int16_t ddc_fir_coef[DDC_FIR_TAPS] DDC_TABLE_ATTR =
 {
         -3,    -10,    -13,     -4,     18,     29,      9,    -34,
        -54,    -10,     66,     87,      0,   -120,   -125,     33,
@@ -152,7 +233,15 @@ static const int16_t ddc_fir_coef[DDC_FIR_TAPS] =
  * The reverse table is stored in reversed pair order so both halves can use
  * SMLALD on naturally ordered sample pairs.
  */
-static const uint32_t ddc_fir_pair_fwd[DDC_FIR_PAIRS] =
+#if DDC_FIR_ENGINE_CMSIS
+/*
+ * arm_fir_decimate_q15 expects the coefficients in time-reversed order:
+ * {q[80], q[79], ..., q[0]}.  Filled in DDC_Init(); kept in SRAM because it
+ * is read once per tap per output.
+ */
+static int16_t ddc_fir_coef_rev[DDC_FIR_TAPS];
+#else
+static DDC_TABLE_CONST uint32_t ddc_fir_pair_fwd[DDC_FIR_PAIRS] DDC_TABLE_ATTR =
 {
     0xFFF6FFFDU, 0xFFFCFFF3U, 0x001D0012U, 0xFFDE0009U,
     0xFFF6FFCAU, 0x00570042U, 0xFF880000U, 0x0021FF83U,
@@ -161,7 +250,7 @@ static const uint32_t ddc_fir_pair_fwd[DDC_FIR_PAIRS] =
     0x078F0266U, 0xF9B80472U, 0xFA71F23CU, 0x306713C7U
 };
 
-static const uint32_t ddc_fir_pair_rev[DDC_FIR_PAIRS] =
+static DDC_TABLE_CONST uint32_t ddc_fir_pair_rev[DDC_FIR_PAIRS] DDC_TABLE_ATTR =
 {
     0x30673CF2U, 0xFA7113C7U, 0xF9B8F23CU, 0x078F0472U,
     0xFC390266U, 0xFF5EFB5BU, 0x02DB031AU, 0xFD96FFC4U,
@@ -169,6 +258,8 @@ static const uint32_t ddc_fir_pair_rev[DDC_FIR_PAIRS] =
     0x002100C9U, 0xFF88FF83U, 0x00570000U, 0xFFF60042U,
     0xFFDEFFCAU, 0x001D0009U, 0xFFFC0012U, 0xFFF6FFF3U
 };
+#endif /* DDC_FIR_ENGINE_CMSIS */
+ddc_state_t ddc_state;
 
 /* ------------------------------------------------------------------------- */
 /* Small helpers                                                             */
@@ -271,7 +362,7 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
             int32_t  y  = (int32_t)c2;                    \
             int32_t  v  = (y + (1 << (DDC_CIC_TO_FIR_SHIFT - 1))) \
                           >> DDC_CIC_TO_FIR_SHIFT;        \
-            hist[DDC_FIR_NEW_OFFSET + g] = ddc_sat16(v);  \
+            cic_dst[g] = ddc_sat16(v);                    \
         }                                                 \
     } while (0)
 
@@ -298,6 +389,7 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
  * covers two adjacent taps.  Every 32-bit sample load is word aligned
  * because the window starts at an even index and the history is aligned.
  */
+#if !DDC_FIR_ENGINE_CMSIS
 static inline __attribute__((always_inline))
 int16_t ddc_fir_quantize(uint64_t acc)
 {
@@ -322,9 +414,7 @@ int16_t ddc_fir_output1(const int16_t *x)
     uint64_t acc = 0;
     int k;
 
-#if defined(__GNUC__)
-#pragma GCC unroll 20
-#endif
+    DDC_FIR_UNROLL_PRAGMA
     for (k = 0; k < DDC_FIR_PAIRS; k++)
     {
         acc = DDC_SMLALD(ddc_fir_pair_fwd[k], ddc_ld32(x + 2 * k), acc);
@@ -350,9 +440,7 @@ void ddc_fir_output2(const int16_t *x0, const int16_t *x1,
     uint64_t acc1 = 0;
     int k;
 
-#if defined(__GNUC__)
-#pragma GCC unroll 20
-#endif
+    DDC_FIR_UNROLL_PRAGMA
     for (k = 0; k < DDC_FIR_PAIRS; k++)
     {
         uint32_t cf = ddc_fir_pair_fwd[k];
@@ -398,7 +486,7 @@ static inline void ddc_fir_run(const int16_t *hist, int16_t *out)
  * overlap, so the copy is performed forwards (destination below source),
  * which is safe.  The loop is deliberately not written as memcpy().
  */
-static inline void ddc_fir_compact(int16_t *hist)
+static inline __attribute__((always_inline)) void ddc_fir_compact(int16_t *hist)
 {
     /*
      * Volatile prevents the compiler from replacing the overlapping copy
@@ -415,6 +503,7 @@ static inline void ddc_fir_compact(int16_t *hist)
         dst[k] = src[k];
     }
 }
+#endif /* !DDC_FIR_ENGINE_CMSIS */
 
 /* ------------------------------------------------------------------------- */
 /* DDC stages                                                                */
@@ -425,8 +514,7 @@ static inline void ddc_fir_compact(int16_t *hist)
  * state variables are live at a time.  A combined I/Q loop was prototyped
  * and measured slightly slower because of register pressure.
  */
-static inline __attribute__((always_inline))
-void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
+DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
 {
     int comp;
 
@@ -436,7 +524,11 @@ void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
         uint32_t u2 = (uint32_t)st->cic_integrator[comp][1];
         uint32_t ud1 = (uint32_t)st->cic_comb_delay[comp][0];
         uint32_t ud2 = (uint32_t)st->cic_comb_delay[comp][1];
-        int16_t *hist = st->fir_history[comp];
+#if DDC_FIR_ENGINE_CMSIS
+        int16_t *cic_dst = st->fir_in[comp];
+#else
+        int16_t *cic_dst = st->fir_history[comp] + DDC_FIR_NEW_OFFSET;
+#endif
         const uint16_t *p = in + comp;   /* I: even, Q: odd samples */
         const int32_t adc_offset = (int32_t)DDC_ADC_OFFSET;
         int g;
@@ -462,15 +554,28 @@ void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
 }
 
 /* Stage 3 for one ADC channel: 81-tap FIR /2, I and Q. */
-static inline __attribute__((always_inline))
-void ddc_fir_channel(ddc_channel_state_t *st, ddc_iq_t *out)
+DDC_STAGE_SPEC void ddc_fir_channel(ddc_channel_state_t *st, ddc_iq_t *out)
 {
     int16_t fir_i[DDC_OUTPUT_SAMPLES];
     int16_t fir_q[DDC_OUTPUT_SAMPLES];
     int j;
 
+#if DDC_FIR_ENGINE_CMSIS
+    arm_fir_decimate_instance_q15 inst;
+
+    inst.M = DDC_FIR_DECIM;
+    inst.numTaps = DDC_FIR_TAPS;
+    inst.pCoeffs = ddc_fir_coef_rev;
+
+    inst.pState = st->fir_history[0];
+    arm_fir_decimate_q15(&inst, st->fir_in[0], fir_i, DDC_CIC_OUTPUT_SAMPLES);
+
+    inst.pState = st->fir_history[1];
+    arm_fir_decimate_q15(&inst, st->fir_in[1], fir_q, DDC_CIC_OUTPUT_SAMPLES);
+#else
     ddc_fir_run(st->fir_history[0], fir_i);
     ddc_fir_run(st->fir_history[1], fir_q);
+#endif
 
     for (j = 0; j < DDC_OUTPUT_SAMPLES; j++)
     {
@@ -479,11 +584,14 @@ void ddc_fir_channel(ddc_channel_state_t *st, ddc_iq_t *out)
     }
 }
 
-static inline __attribute__((always_inline))
-void ddc_fir_compact_channel(ddc_channel_state_t *st)
+DDC_STAGE_SPEC void ddc_fir_compact_channel(ddc_channel_state_t *st)
 {
+#if DDC_FIR_ENGINE_CMSIS
+    (void)st;   /* arm_fir_decimate_q15 compacts its own state buffer */
+#else
     ddc_fir_compact(st->fir_history[0]);
     ddc_fir_compact(st->fir_history[1]);
+#endif
 }
 
 /* ------------------------------------------------------------------------- */
@@ -511,6 +619,21 @@ void DDC_Init(ddc_state_t *state)
     {
         p[n] = 0;
     }
+
+#if DDC_FIR_ENGINE_CMSIS
+    /*
+     * arm_fir_decimate_q15 expects the coefficient array in time-reversed
+     * order.  Build it once from the single Q15 source table.
+     */
+    {
+        int i;
+
+        for (i = 0; i < DDC_FIR_TAPS; i++)
+        {
+            ddc_fir_coef_rev[i] = ddc_fir_coef[DDC_FIR_TAPS - 1 - i];
+        }
+    }
+#endif
 }
 
 void DDC_Process(

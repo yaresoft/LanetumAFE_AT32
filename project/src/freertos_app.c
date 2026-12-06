@@ -560,6 +560,7 @@ void cmdProcessorTask(void *pvParameters)
 	uint16_t* adcdat2=(uint16_t*)(&ADC_Capture[sizeof(ADC_Capture)/2]);
 	uint32_t start_cycle;
 	uint32_t cnt;
+	ddc_bench_cycles_t ddc_bench;
 	uint32_t min_cnt = 0xFFFFFFFF;
 	/* add user code end cmdProcessorTask 0 */
 
@@ -823,22 +824,30 @@ void cmdProcessorTask(void *pvParameters)
 //					__DSB();
 //					cnt = DWT->CYCCNT-start_cycle;
 
-					for (int t = 0; t < 5; t++) {
-					    __DSB();
-					    uint32_t start = DWT->CYCCNT;
-					    split_copy_ldm_func(adc1_buffer, adcdat1, adcdat2);
-					    __DSB();
-					    uint32_t c = DWT->CYCCNT - start;
-					    ptr[t]=c;
-					    if (c < min_cnt) min_cnt = c;
-					}
-					__DSB();
-					start_cycle = DWT->CYCCNT;
-					memcpy(adcdat1,adc1_buffer,4064);
-					__DSB();
-					cnt = DWT->CYCCNT-start_cycle;
-					ptr[4]=cnt;
-					ptr[5]=0xFFFFFFFF;//ADC_Overflow_Count2;
+//					for (int t = 0; t < 5; t++) {
+//					    __DSB();
+//					    uint32_t start = DWT->CYCCNT;
+//					    split_copy_ldm_func(adc1_buffer, adcdat1, adcdat2);
+//					    __DSB();
+//					    uint32_t c = DWT->CYCCNT - start;
+//					    ptr[t]=c;
+//					    if (c < min_cnt) min_cnt = c;
+//					}
+//					__DSB();
+//					start_cycle = DWT->CYCCNT;
+//					memcpy(adcdat1,adc1_buffer,4064);
+//					__DSB();
+//					cnt = DWT->CYCCNT-start_cycle;
+//					ptr[4]=cnt;
+//					ptr[5]=0xFFFFFFFF;//ADC_Overflow_Count2;
+
+
+					DDC_Init(&ddc_state);
+					DDC_ProcessBench(&ddc_state,adcdat1,adcdat2,&ddc_bench);
+					ptr[0]=ddc_bench.nco_cic;
+					ptr[1]=ddc_bench.fir;
+					ptr[2]=ddc_bench.compact;
+					ptr[3]=ddc_bench.total;
 					LastCommand=AFE_ADC_OVF_CNT;
 					LastResponse=AFE_RESP_OK;
 					packet->sequence=packet->sequence+1;

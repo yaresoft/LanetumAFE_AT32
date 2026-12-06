@@ -62,23 +62,40 @@ extern "C" {
 #define DDC_CIC_OUTPUT_SAMPLES  32      /* 320 / 10                   */
 
 /*
+ * FIR engine selection.
+ *
+ *   0 = custom packed-SMLALD kernel (default; best measured)
+ *   1 = CMSIS-DSP arm_fir_decimate_q15 (64-bit accumulator, compact loop)
+ *
+ * The CMSIS engine uses a CIC->FIR shift of 7 and the Q15 table in
+ * time-reversed order.  The custom engine uses shift 3 and packed pairs.
+ */
+#ifndef DDC_FIR_ENGINE_CMSIS
+#define DDC_FIR_ENGINE_CMSIS    0
+#endif
+
+/*
  * FIR history layout.
  *
- * The FIR needs the 81 samples x[n-80] .. x[n].  To keep every 81-tap window
- * contiguous and 4-byte aligned, the history stores 82 old samples followed
- * by the 32 samples produced by the CIC during the current block:
+ * Custom engine: 82 previous samples followed by the 32 current CIC samples
+ * (114 entries).  A window for output j starts at index 2 + 2*j, keeping all
+ * 32-bit pair loads word aligned.
  *
- *      [ 0 .. 81 ]  82 previous samples, oldest first
- *      [ 82 .. 113 ] 32 samples of the current block
- *
- * A window for output j starts at index 2 + 2*j, so all 32-bit pair loads in
- * the SMLALD inner loop are word aligned.  After the block the last 82
- * samples are moved to the front; the array is never shifted per sample.
+ * CMSIS engine: arm_fir_decimate_q15 expects 80 previous samples followed by
+ * the 32 new samples (112 entries); the library writes the new samples and
+ * compacts the state itself.
  */
+#if DDC_FIR_ENGINE_CMSIS
+#define DDC_FIR_HISTORY_LEN     112     /* 80 previous + 32 current    */
+#define DDC_FIR_NEW_OFFSET      80      /* library pStateCur offset    */
+#define DDC_FIR_KEEP            80
+#define DDC_FIR_COMPACT_SRC     32
+#else
 #define DDC_FIR_HISTORY_LEN     114     /* 82 previous + 32 current    */
 #define DDC_FIR_NEW_OFFSET      82      /* first new sample            */
 #define DDC_FIR_KEEP            82      /* samples retained per block  */
 #define DDC_FIR_COMPACT_SRC     32      /* first sample to retain      */
+#endif
 #define DDC_FIR_PAIRS           20      /* 40 taps per half / 2        */
 
 /*
@@ -101,6 +118,48 @@ extern "C" {
  */
 #ifndef DDC_FIR_DUAL_OUTPUT
 #define DDC_FIR_DUAL_OUTPUT     1
+#endif
+
+/*
+ * Placement A/B switches for the 144 MHz / 4-flash-wait-state target.
+ *
+ *   DDC_FIR_TABLES_IN_RAM
+ *       0 = coefficient tables in flash (.rodata)  [baseline]
+ *       1 = coefficient tables in SRAM (.data)
+ *
+ *   DDC_STAGES_IN_RAM
+ *       0 = NCO/CIC/FIR kernels in flash, inlined   [baseline]
+ *       1 = NCO/CIC/FIR kernels in SRAM (.ramfunc)
+ *
+ * Empirical note for this board: code in SRAM is SLOWER than code in flash,
+ * despite the four flash wait states.  The custom memcpy in mem.c shows the
+ * same effect.  Instruction fetch from SRAM shares the bus with the ADC/SPI
+ * DMA traffic and the filter state, while flash code uses the I-bus/ART.
+ * Keep DDC_STAGES_IN_RAM=0; only use DDC_FIR_TABLES_IN_RAM for a data
+ * placement A/B test.  The .ramfunc section remains useful for routines that
+ * must execute while flash is being erased/programmed, not for speed here.
+ */
+#ifndef DDC_FIR_TABLES_IN_RAM
+#define DDC_FIR_TABLES_IN_RAM   1   /* measured ~11% faster on this board */
+#endif
+
+#ifndef DDC_STAGES_IN_RAM
+#define DDC_STAGES_IN_RAM       0
+#endif
+
+/*
+ * FIR pair-loop unroll factor.
+ *
+ *   20 = fully unrolled (recommended; best measured)
+ *   10 / 4 / 1 = partially or fully rolled (smaller code, more loop control)
+ *
+ * Measured on the AT32F455: unroll=20 gives FIR 24,758 cycles, unroll=1 gives
+ * 45,866 cycles.  The rolled loop loses badly because the load -> SMLALD ->
+ * accumulator dependency chain is not hidden; the unrolled body lets the
+ * compiler interleave independent loads and MACs.  Keep 20.
+ */
+#ifndef DDC_FIR_UNROLL
+#define DDC_FIR_UNROLL          20
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -139,12 +198,18 @@ typedef struct
      */
     int16_t fir_history[2][DDC_FIR_HISTORY_LEN];
 
+#if DDC_FIR_ENGINE_CMSIS
+    /* CIC block staging for arm_fir_decimate_q15 (it copies pSrc into pState). */
+    int16_t fir_in[2][DDC_CIC_OUTPUT_SAMPLES];
+#endif
+
 } ddc_channel_state_t;
 
 typedef struct
 {
     ddc_channel_state_t channel[DDC_CHANNELS];
 } ddc_state_t;
+extern ddc_state_t ddc_state;
 
 /*
  * Per-stage cycle counts returned by DDC_ProcessBench().  The counters are
