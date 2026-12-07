@@ -69,6 +69,21 @@ extern "C" {
 #ifndef DDC_CIC_BLOCK_UPDATE
 #define DDC_CIC_BLOCK_UPDATE    0
 #endif
+
+/*
+ * CIC outer-group unrolling.
+ *
+ *   1 = one output group per iteration (baseline)
+ *   2 = two output groups per iteration
+ *   4 = four output groups per iteration
+ *
+ * This only removes outer-loop branch overhead; the ten-sample group body
+ * is unchanged.  It is independent of DDC_CIC_BLOCK_UPDATE (do not combine
+ * the two experiments).
+ */
+#ifndef DDC_CIC_UNROLL
+#define DDC_CIC_UNROLL          1
+#endif
 #define DDC_CIC_DIFF_DELAY      1
 #define DDC_FIR_DECIM           2
 

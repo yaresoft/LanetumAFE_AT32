@@ -149,6 +149,15 @@ _Static_assert((DDC_CIC_OUTPUT_SAMPLES == (DDC_IQ_SAMPLES / DDC_CIC_DECIM)),
                "CIC output count mismatch");
 _Static_assert((DDC_OUTPUT_SAMPLES == (DDC_CIC_OUTPUT_SAMPLES / DDC_FIR_DECIM)),
                "FIR output count mismatch");
+
+#if (DDC_CIC_UNROLL != 1) && (DDC_CIC_UNROLL != 2) && (DDC_CIC_UNROLL != 4)
+#error "DDC_CIC_UNROLL must be 1, 2, or 4"
+#endif
+_Static_assert((DDC_CIC_OUTPUT_SAMPLES % DDC_CIC_UNROLL) == 0,
+               "CIC output count must be divisible by DDC_CIC_UNROLL");
+#if (DDC_CIC_UNROLL != 1) && DDC_CIC_BLOCK_UPDATE
+#error "CIC unroll and block update are separate experiments"
+#endif
 _Static_assert((DDC_FIR_HISTORY_LEN % 2) == 0,
                "FIR history length must be even for word-aligned rows");
 _Static_assert((offsetof(ddc_channel_state_t, fir_history) % 4) == 0,
@@ -327,7 +336,7 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
  * samples), then the two comb stages and the /8 scaling into the FIR
  * history.  This is the CIC /10 decimation for the I/Q stream.
  */
-#define DDC_CIC_GROUP(first_sign)                         \
+#define DDC_CIC_GROUP(first_sign, out_idx)                \
     do                                                    \
     {                                                     \
         DDC_CIC_ADD(p,  0, +(first_sign));                \
@@ -349,18 +358,42 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
             int32_t  y  = (int32_t)c2;                    \
             int32_t  v  = (y + (1 << (DDC_CIC_TO_FIR_SHIFT - 1))) \
                           >> DDC_CIC_TO_FIR_SHIFT;        \
-            cic_dst[g] = ddc_sat16(v);                    \
+            cic_dst[(out_idx)] = ddc_sat16(v);            \
         }                                                 \
     } while (0)
 
+#if DDC_CIC_UNROLL == 1
 #define DDC_CIC_RUN(first_sign)                           \
     do                                                    \
     {                                                     \
         for (g = 0; g < DDC_CIC_OUTPUT_SAMPLES; g++)      \
         {                                                 \
-            DDC_CIC_GROUP(first_sign);                    \
+            DDC_CIC_GROUP(first_sign, g);                 \
         }                                                 \
     } while (0)
+#elif DDC_CIC_UNROLL == 2
+#define DDC_CIC_RUN(first_sign)                           \
+    do                                                    \
+    {                                                     \
+        for (g = 0; g < DDC_CIC_OUTPUT_SAMPLES; g += 2)   \
+        {                                                 \
+            DDC_CIC_GROUP(first_sign, g);                 \
+            DDC_CIC_GROUP(first_sign, g + 1);             \
+        }                                                 \
+    } while (0)
+#elif DDC_CIC_UNROLL == 4
+#define DDC_CIC_RUN(first_sign)                           \
+    do                                                    \
+    {                                                     \
+        for (g = 0; g < DDC_CIC_OUTPUT_SAMPLES; g += 4)   \
+        {                                                 \
+            DDC_CIC_GROUP(first_sign, g);                 \
+            DDC_CIC_GROUP(first_sign, g + 1);             \
+            DDC_CIC_GROUP(first_sign, g + 2);             \
+            DDC_CIC_GROUP(first_sign, g + 3);             \
+        }                                                 \
+    } while (0)
+#endif
 
 #if DDC_CIC_BLOCK_UPDATE
 /*
