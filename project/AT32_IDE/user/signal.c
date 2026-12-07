@@ -609,7 +609,11 @@ DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
         int16_t *cic_dst = st->fir_history[comp] + DDC_FIR_NEW_OFFSET;
 #endif
         const uint16_t *p = in + comp;   /* I: even, Q: odd samples */
+#if DDC_CIC_OFFSET_SUBTRACT
         const int32_t adc_offset = (int32_t)DDC_ADC_OFFSET;
+#else
+        const int32_t adc_offset = 0;
+#endif
         int g;
 
         /*

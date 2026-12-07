@@ -84,6 +84,23 @@ extern "C" {
 #ifndef DDC_CIC_UNROLL
 #define DDC_CIC_UNROLL          1
 #endif
+
+/*
+ * Per-sample ADC offset subtraction.
+ *
+ * The Fs/4 NCO turns a constant ADC offset into a Nyquist-rate sequence, and
+ * the 2-stage CIC has a zero at that frequency.  The offset is therefore
+ * already rejected by the CIC; subtracting it per sample is not required for
+ * the steady-state output.
+ *
+ *   1 = subtract DDC_ADC_OFFSET (baseline, zero startup transient)
+ *   0 = process the raw ADC values (saves one instruction per sample; the
+ *       first block has a small transient and the integrator state ramps
+ *       faster, which the modulo-2^32 arithmetic handles)
+ */
+#ifndef DDC_CIC_OFFSET_SUBTRACT
+#define DDC_CIC_OFFSET_SUBTRACT 1
+#endif
 #define DDC_CIC_DIFF_DELAY      1
 #define DDC_FIR_DECIM           2
 
