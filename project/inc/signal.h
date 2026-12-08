@@ -99,7 +99,7 @@ extern "C" {
  *       faster, which the modulo-2^32 arithmetic handles)
  */
 #ifndef DDC_CIC_OFFSET_SUBTRACT
-#define DDC_CIC_OFFSET_SUBTRACT 1
+#define DDC_CIC_OFFSET_SUBTRACT 0
 #endif
 #define DDC_CIC_DIFF_DELAY      1
 #define DDC_FIR_DECIM           2

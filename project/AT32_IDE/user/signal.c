@@ -256,7 +256,7 @@ static DDC_TABLE_CONST uint32_t ddc_fir_pair_rev[DDC_FIR_PAIRS] DDC_TABLE_ATTR =
     0x00C00059U, 0xFFB9003EU, 0xFFF5FFB3U, 0x0019001EU
 };
 #endif /* DDC_FIR_ENGINE_CMSIS */
-
+ddc_state_t ddc_state;
 /* ------------------------------------------------------------------------- */
 /* Small helpers                                                             */
 /* ------------------------------------------------------------------------- */
