@@ -258,17 +258,38 @@ void DMA1_Channel1_IRQHandler(void)
     /* add user code begin DMA1_HDT1_FLAG */
     /* handle half data transfer and clear flag */
     dma_flag_clear(DMA1_HDT1_FLAG);
-    if(ADC_Capture_Ready1==0)
-	{
-		//memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[0],2048);
-		split_copy_ldm_func(&adc1_buffer[0],&ADC_Capture[ADC_Capture_Index1*1280],&ADC_Capture[ADC_Capture_Index1*1280+20480]);
-    	ADC_Capture_Index1++;
-    	if(ADC_Capture_Index1==16)
+
+    if(ADC_DATA0_Ready)
+    {
+    	if(CommEvent)
 		{
-    		ADC_Capture_Ready1=1;
-			ADC_Capture_Index1=0;
+			BaseType_t xHigherPriorityTaskWoken, xResult;
+			xHigherPriorityTaskWoken = pdFALSE;
+			xResult = xEventGroupSetBitsFromISR(CommEvent, EV_ADC_DATA0_RDY, &xHigherPriorityTaskWoken );
+
+			/* Was the message posted successfully? */
+			if( xResult != pdFAIL )
+			{
+				portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
+			}
 		}
-	}
+    	ADC_DATA0_Ready=0;
+    }else
+    {
+    	ADC_DATA0_Ready=1;
+    }
+//    if(ADC_Capture_Ready1==0)
+//	{
+//		//memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[0],2048);
+////		split_copy_ldm_func(&adc1_buffer[0],&ADC_Capture[ADC_Capture_Index1*1280],&ADC_Capture[ADC_Capture_Index1*1280+20480]);
+//    	split_copy_ldm_func(&adc1_buffer[0],&ADC_RAW[0][0],&ADC_RAW[1][0]);
+////    	ADC_Capture_Index1++;
+////    	if(ADC_Capture_Index1==16)
+////		{
+////    		ADC_Capture_Ready1=1;
+////			ADC_Capture_Index1=0;
+////		}
+//	}
     /* add user code end DMA1_HDT1_FLAG */
   }
 
@@ -277,17 +298,37 @@ void DMA1_Channel1_IRQHandler(void)
     /* add user code begin DMA1_FDT1_FLAG */
     /* handle full data transfer and clear flag */
     dma_flag_clear(DMA1_FDT1_FLAG);
-    if(ADC_Capture_Ready1==0)
+    if(ADC_DATA1_Ready)
     {
-//    	memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[2048/2],2048);
-    	split_copy_ldm_func(&adc1_buffer[1280],&ADC_Capture[ADC_Capture_Index1*1280],&ADC_Capture[ADC_Capture_Index1*1280+20480]);
-    	ADC_Capture_Index1++;
-    	if(ADC_Capture_Index1==16)
+    	if(CommEvent)
 		{
-    		ADC_Capture_Ready1=1;
-    		ADC_Capture_Index1=0;
+			BaseType_t xHigherPriorityTaskWoken, xResult;
+			xHigherPriorityTaskWoken = pdFALSE;
+			xResult = xEventGroupSetBitsFromISR(CommEvent, EV_ADC_DATA1_RDY, &xHigherPriorityTaskWoken );
+
+			/* Was the message posted successfully? */
+			if( xResult != pdFAIL )
+			{
+				portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
+			}
 		}
+    	ADC_DATA1_Ready=0;
+    }else
+    {
+    	ADC_DATA1_Ready=1;
     }
+//    if(ADC_Capture_Ready1==0)
+//    {
+////    	memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[2048/2],2048);
+////    	split_copy_ldm_func(&adc1_buffer[1280],&ADC_Capture[ADC_Capture_Index1*1280],&ADC_Capture[ADC_Capture_Index1*1280+20480]);
+//    	split_copy_ldm_func(&adc1_buffer[1280],&ADC_RAW[0][0],&ADC_RAW[1][0]);
+//    	ADC_Capture_Index1++;
+//    	if(ADC_Capture_Index1==16)
+//		{
+//    		ADC_Capture_Ready1=1;
+//    		ADC_Capture_Index1=0;
+//		}
+//    }
     /* add user code end DMA1_FDT1_FLAG */
   }
 
@@ -321,17 +362,37 @@ void DMA1_Channel2_IRQHandler(void)
     /* add user code begin DMA1_HDT2_FLAG */
     /* handle half data transfer and clear flag */
     dma_flag_clear(DMA1_HDT2_FLAG);
-    if(ADC_Capture_Ready2==0)
-	{
-//		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[0],2048);
-		split_copy_ldm_func(&adc2_buffer[0],&ADC_Capture[ADC_Capture_Index2*1280+40960],&ADC_Capture[ADC_Capture_Index2*1280+20480+40960]);
-		ADC_Capture_Index2++;
-		if(ADC_Capture_Index2==16)
+    if(ADC_DATA0_Ready)
+    {
+    	if(CommEvent)
 		{
-			ADC_Capture_Ready2=1;
-			ADC_Capture_Index2=0;
+			BaseType_t xHigherPriorityTaskWoken, xResult;
+			xHigherPriorityTaskWoken = pdFALSE;
+			xResult = xEventGroupSetBitsFromISR(CommEvent, EV_ADC_DATA0_RDY, &xHigherPriorityTaskWoken );
+
+			/* Was the message posted successfully? */
+			if( xResult != pdFAIL )
+			{
+				portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
+			}
 		}
-	}
+    	ADC_DATA0_Ready=0;
+    }else
+    {
+    	ADC_DATA0_Ready=1;
+    }
+//    if(ADC_Capture_Ready2==0)
+//	{
+////		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[0],2048);
+////		split_copy_ldm_func(&adc2_buffer[0],&ADC_Capture[ADC_Capture_Index2*1280+40960],&ADC_Capture[ADC_Capture_Index2*1280+20480+40960]);
+//    	split_copy_ldm_func(&adc2_buffer[0],&ADC_RAW[2][0],&ADC_RAW[3][0]);
+//		ADC_Capture_Index2++;
+//		if(ADC_Capture_Index2==16)
+//		{
+//			ADC_Capture_Ready2=1;
+//			ADC_Capture_Index2=0;
+//		}
+//	}
     /* add user code end DMA1_HDT2_FLAG */
   }
 
@@ -340,17 +401,37 @@ void DMA1_Channel2_IRQHandler(void)
     /* add user code begin DMA1_FDT2_FLAG */
     /* handle full data transfer and clear flag */
     dma_flag_clear(DMA1_FDT2_FLAG);
-    if(ADC_Capture_Ready2==0)
-	{
-//		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[2048/2],2048);
-		split_copy_ldm_func(&adc2_buffer[1280],&ADC_Capture[ADC_Capture_Index2*1280+40960],&ADC_Capture[ADC_Capture_Index2*1280+20480+40960]);
-		ADC_Capture_Index2++;
-		if(ADC_Capture_Index2==16)
+    if(ADC_DATA1_Ready)
+    {
+    	if(CommEvent)
 		{
-			ADC_Capture_Ready2=1;
-			ADC_Capture_Index2=0;
+			BaseType_t xHigherPriorityTaskWoken, xResult;
+			xHigherPriorityTaskWoken = pdFALSE;
+			xResult = xEventGroupSetBitsFromISR(CommEvent, EV_ADC_DATA1_RDY, &xHigherPriorityTaskWoken );
+
+			/* Was the message posted successfully? */
+			if( xResult != pdFAIL )
+			{
+				portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
+			}
 		}
-	}
+    	ADC_DATA1_Ready=0;
+    }else
+    {
+    	ADC_DATA1_Ready=1;
+    }
+//    if(ADC_Capture_Ready2==0)
+//	{
+////		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[2048/2],2048);
+////		split_copy_ldm_func(&adc2_buffer[1280],&ADC_Capture[ADC_Capture_Index2*1280+40960],&ADC_Capture[ADC_Capture_Index2*1280+20480+40960]);
+//		split_copy_ldm_func(&adc2_buffer[1280],&ADC_RAW[2][0],&ADC_RAW[3][0]);
+//		ADC_Capture_Index2++;
+//		if(ADC_Capture_Index2==16)
+//		{
+//			ADC_Capture_Ready2=1;
+//			ADC_Capture_Index2=0;
+//		}
+//	}
     /* add user code end DMA1_FDT2_FLAG */
   }
   if(dma_interrupt_flag_get(DMA1_DTERR2_FLAG) != RESET)

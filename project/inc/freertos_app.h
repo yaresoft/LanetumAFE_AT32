@@ -125,7 +125,8 @@ typedef struct {
 #define EV_SPI_RX_DONE 		(1<<0)
 #define EV_SPI_TX_DONE 		(1<<1)
 #define EV_CMD_READY 		(1<<2)
-#define EV_ADC1_DATA_RDY 	(1<<3)
+#define EV_ADC_DATA0_RDY 	(1<<3)
+#define EV_ADC_DATA1_RDY 	(1<<5)
 /* add user code end exported macro */
 
 /* task handler */
@@ -133,11 +134,13 @@ extern TaskHandle_t defaultTask_handle;
 extern TaskHandle_t cmdProcessor_handle;
 extern TaskHandle_t spi_handle;
 extern TaskHandle_t worker_handle;
+extern TaskHandle_t ddcTask_handle;
 /* declaration for task function */
 void StartDefaultTask(void *pvParameters);
 void cmdProcessorTask(void *pvParameters);
 void spiTask(void *pvParameters);
 void workerTask(void *pvParameters);
+void ddcTask(void *pvParameters);
 
 /* add user code begin 0 */
 extern int SubFrameIndex;
@@ -146,6 +149,10 @@ extern volatile uint8_t spi_buffer[2048];
 extern volatile uint16_t adc1_buffer[2560];
 extern volatile uint16_t adc2_buffer[2560];
 extern volatile uint8_t ADC_Capture[2560*32];
+extern volatile  uint16_t ADC_RAW[DDC_CHANNELS][DDC_INPUT_SAMPLES];
+extern volatile  ddc_iq_t DDC_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
+extern volatile int ADC_DATA0_Ready;
+extern volatile int ADC_DATA1_Ready;
 extern volatile int ADC_Capture_Index1;
 extern volatile int ADC_Capture_Index2;
 extern volatile int ADC_Capture_Ready1;

@@ -35,8 +35,12 @@ static QueueHandle_t g_job_queue;
 #define CMD_QUEUE_DEPTH  3
 static QueueHandle_t g_cmd_queue;
 __attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2560*32];
+__attribute__((aligned(4))) volatile  uint16_t ADC_RAW[DDC_CHANNELS][DDC_INPUT_SAMPLES];
+__attribute__((aligned(4))) volatile  ddc_iq_t DDC_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 volatile int ADC_Capture_Index1=0;
 volatile int ADC_Capture_Index2=0;
+volatile int ADC_DATA0_Ready=0;
+volatile int ADC_DATA1_Ready=0;
 volatile int ADC_Capture_Ready1=0;
 volatile int ADC_Capture_Ready2=0;
 volatile int ADC_Overflow_Count1=0;
@@ -72,6 +76,7 @@ TaskHandle_t defaultTask_handle;
 TaskHandle_t cmdProcessor_handle;
 TaskHandle_t spi_handle;
 TaskHandle_t worker_handle;
+TaskHandle_t ddcTask_handle;
 
 /* Idle task control block and stack */
 static StackType_t idle_task_stack[configMINIMAL_STACK_SIZE];
@@ -426,6 +431,7 @@ void StartDefaultTask(void *pvParameters)
 
 	/* create worker task */
 	xTaskCreate(workerTask, "Worker", 512, NULL, 20, NULL);
+	xTaskCreate(ddcTask, "DDC", 512, NULL, 18, &ddcTask_handle);
 	TickType_t xLastWakeTime;
 	const TickType_t xFrequency = pdMS_TO_TICKS(1000); // 周期 100ms
 	xLastWakeTime = xTaskGetTickCount();
@@ -841,12 +847,12 @@ void cmdProcessorTask(void *pvParameters)
 
 
 //					DDC_Init(&ddc_state);
-//					DDC_ProcessBench(&ddc_state,adcdat1,adcdat2,&ddc_bench);
+//					DDC_ProcessBench(&ddc_state,ADC_RAW,DDC_OUT,&ddc_bench);
 //					ptr[0]=ddc_bench.nco_cic;
 //					ptr[1]=ddc_bench.fir;
 //					ptr[2]=ddc_bench.compact;
 //					ptr[3]=ddc_bench.total;
-
+//					DDC_Process(&ddc_state,ADC_RAW,DDC_OUT);
 					vTaskGetRunTimeStats( ptr );
 					LastCommand=AFE_ADC_OVF_CNT;
 					LastResponse=AFE_RESP_OK;
@@ -999,6 +1005,34 @@ void workerTask(void *pvParameters)
 
 
 /* add user code begin 2 */
+void ddcTask(void *pvParameters)
+{
+	EventBits_t uxBits;
+	DDC_Init(&ddc_state);
+  /* Infinite loop */
+  while(1)
+  {
+  /* add user code begin ddcTask 1 */
 
+	uxBits = xEventGroupWaitBits(CommEvent, EV_ADC_DATA0_RDY|EV_ADC_DATA1_RDY, pdTRUE, pdFALSE, portMAX_DELAY);
+
+	if((uxBits & EV_ADC_DATA0_RDY)!= 0)
+	{
+		split_copy_ldm_func(&adc1_buffer[0],&ADC_RAW[0][0],&ADC_RAW[1][0]);
+		split_copy_ldm_func(&adc2_buffer[0],&ADC_RAW[2][0],&ADC_RAW[3][0]);
+		DDC_Process(&ddc_state,ADC_RAW,DDC_OUT);
+
+	}
+	if((uxBits & EV_ADC_DATA1_RDY)!= 0)
+	{
+		split_copy_ldm_func(&adc1_buffer[1280],&ADC_RAW[0][0],&ADC_RAW[1][0]);
+		split_copy_ldm_func(&adc2_buffer[1280],&ADC_RAW[2][0],&ADC_RAW[3][0]);
+		DDC_Process(&ddc_state,ADC_RAW,DDC_OUT);
+
+	}
+
+  /* add user code end ddcTask 1 */
+  }
+}
 /* add user code end 2 */
 
