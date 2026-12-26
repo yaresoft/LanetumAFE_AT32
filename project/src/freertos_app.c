@@ -1018,16 +1018,18 @@ void ddcTask(void *pvParameters)
 
 	if((uxBits & EV_ADC_DATA0_RDY)!= 0)
 	{
-		split_copy_ldm_func(&adc1_buffer[0],&ADC_RAW[0][0],&ADC_RAW[1][0]);
-		split_copy_ldm_func(&adc2_buffer[0],&ADC_RAW[2][0],&ADC_RAW[3][0]);
-		DDC_Process(&ddc_state,ADC_RAW,DDC_OUT);
+		DDC_ProcessInterleaved(&ddc_state,
+		                       (const uint16_t *)&adc1_buffer[0],
+		                       (const uint16_t *)&adc2_buffer[0],
+		                       DDC_OUT);
 
 	}
 	if((uxBits & EV_ADC_DATA1_RDY)!= 0)
 	{
-		split_copy_ldm_func(&adc1_buffer[1280],&ADC_RAW[0][0],&ADC_RAW[1][0]);
-		split_copy_ldm_func(&adc2_buffer[1280],&ADC_RAW[2][0],&ADC_RAW[3][0]);
-		DDC_Process(&ddc_state,ADC_RAW,DDC_OUT);
+		DDC_ProcessInterleaved(&ddc_state,
+		                       (const uint16_t *)&adc1_buffer[1280],
+		                       (const uint16_t *)&adc2_buffer[1280],
+		                       DDC_OUT);
 
 	}
 
@@ -1035,4 +1037,3 @@ void ddcTask(void *pvParameters)
   }
 }
 /* add user code end 2 */
-

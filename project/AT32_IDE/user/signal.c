@@ -149,6 +149,9 @@ _Static_assert((DDC_CIC_OUTPUT_SAMPLES == (DDC_IQ_SAMPLES / DDC_CIC_DECIM)),
                "CIC output count mismatch");
 _Static_assert((DDC_OUTPUT_SAMPLES == (DDC_CIC_OUTPUT_SAMPLES / DDC_FIR_DECIM)),
                "FIR output count mismatch");
+_Static_assert(((DDC_CHANNELS / DDC_CHANNELS_PER_PAIR) == 2) &&
+               ((DDC_CHANNELS % DDC_CHANNELS_PER_PAIR) == 0),
+               "interleaved API expects two two-channel ADC buffers");
 
 #if (DDC_CIC_UNROLL != 1) && (DDC_CIC_UNROLL != 2) && (DDC_CIC_UNROLL != 4)
 #error "DDC_CIC_UNROLL must be 1, 2, or 4"
@@ -322,35 +325,45 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
  * This is the 2-stage CIC.  The /10 timing is unchanged: each group still
  * consumes ten NCO/2 samples and produces one output, but only two
  * integrator updates and two comb stages remain.
+ *
+ * "stride" is the distance, in uint16_t units, between two consecutive
+ * samples of the same NCO/2 component:
+ *      2 = one channel stored contiguously
+ *          (I samples at 0,2,4...; Q samples at 1,3,5...)
+ *      4 = two channels interleaved in one buffer
+ *          (I samples at lane+0,4,8...; Q samples at lane+2,6,10...)
+ * The callers pass a compile-time constant, and the stage kernel is inlined,
+ * so every offset below folds into a constant load displacement.
  */
-#define DDC_CIC_ADD(pp, idx, sgn)                           \
+#define DDC_CIC_ADD(pp, idx, stride, sgn)                   \
     do                                                      \
     {                                                       \
-        int32_t ddc_v_ = (int32_t)(pp)[(idx)] - adc_offset; \
+        int32_t ddc_v_ =                                    \
+            (int32_t)(pp)[(idx) * (stride)] - adc_offset;   \
         u1 += (uint32_t)((sgn) * ddc_v_);                   \
         u2 += u1;                                           \
     } while (0)
 
 /*
  * One CIC output group: ten NCO/2 samples of one component (= 20 ADC
- * samples), then the two comb stages and the /8 scaling into the FIR
- * history.  This is the CIC /10 decimation for the I/Q stream.
+ * samples of this channel), then the two comb stages and the scaling into
+ * the FIR history.  This is the CIC /10 decimation for the I/Q stream.
  */
-#define DDC_CIC_GROUP(first_sign, out_idx)                \
+#define DDC_CIC_GROUP(first_sign, out_idx, stride)        \
     do                                                    \
     {                                                     \
-        DDC_CIC_ADD(p,  0, +(first_sign));                \
-        DDC_CIC_ADD(p,  2, -(first_sign));                \
-        DDC_CIC_ADD(p,  4, +(first_sign));                \
-        DDC_CIC_ADD(p,  6, -(first_sign));                \
-        DDC_CIC_ADD(p,  8, +(first_sign));                \
-        DDC_CIC_ADD(p, 10, -(first_sign));                \
-        DDC_CIC_ADD(p, 12, +(first_sign));                \
-        DDC_CIC_ADD(p, 14, -(first_sign));                \
-        DDC_CIC_ADD(p, 16, +(first_sign));                \
-        DDC_CIC_ADD(p, 18, -(first_sign));                \
+        DDC_CIC_ADD(p, 0, stride, +(first_sign));         \
+        DDC_CIC_ADD(p, 1, stride, -(first_sign));         \
+        DDC_CIC_ADD(p, 2, stride, +(first_sign));         \
+        DDC_CIC_ADD(p, 3, stride, -(first_sign));         \
+        DDC_CIC_ADD(p, 4, stride, +(first_sign));         \
+        DDC_CIC_ADD(p, 5, stride, -(first_sign));         \
+        DDC_CIC_ADD(p, 6, stride, +(first_sign));         \
+        DDC_CIC_ADD(p, 7, stride, -(first_sign));         \
+        DDC_CIC_ADD(p, 8, stride, +(first_sign));         \
+        DDC_CIC_ADD(p, 9, stride, -(first_sign));         \
                                                           \
-        p += 2 * DDC_CIC_DECIM;                           \
+        p += DDC_CIC_DECIM * (stride);                    \
                                                           \
         {                                                 \
             uint32_t c1 = u2 - ud1;  ud1 = u2;            \
@@ -363,34 +376,34 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
     } while (0)
 
 #if DDC_CIC_UNROLL == 1
-#define DDC_CIC_RUN(first_sign)                           \
+#define DDC_CIC_RUN(first_sign, stride)                   \
     do                                                    \
     {                                                     \
         for (g = 0; g < DDC_CIC_OUTPUT_SAMPLES; g++)      \
         {                                                 \
-            DDC_CIC_GROUP(first_sign, g);                 \
+            DDC_CIC_GROUP(first_sign, g, stride);         \
         }                                                 \
     } while (0)
 #elif DDC_CIC_UNROLL == 2
-#define DDC_CIC_RUN(first_sign)                           \
+#define DDC_CIC_RUN(first_sign, stride)                   \
     do                                                    \
     {                                                     \
         for (g = 0; g < DDC_CIC_OUTPUT_SAMPLES; g += 2)   \
         {                                                 \
-            DDC_CIC_GROUP(first_sign, g);                 \
-            DDC_CIC_GROUP(first_sign, g + 1);             \
+            DDC_CIC_GROUP(first_sign, g, stride);         \
+            DDC_CIC_GROUP(first_sign, g + 1, stride);     \
         }                                                 \
     } while (0)
 #elif DDC_CIC_UNROLL == 4
-#define DDC_CIC_RUN(first_sign)                           \
+#define DDC_CIC_RUN(first_sign, stride)                   \
     do                                                    \
     {                                                     \
         for (g = 0; g < DDC_CIC_OUTPUT_SAMPLES; g += 4)   \
         {                                                 \
-            DDC_CIC_GROUP(first_sign, g);                 \
-            DDC_CIC_GROUP(first_sign, g + 1);             \
-            DDC_CIC_GROUP(first_sign, g + 2);             \
-            DDC_CIC_GROUP(first_sign, g + 3);             \
+            DDC_CIC_GROUP(first_sign, g, stride);         \
+            DDC_CIC_GROUP(first_sign, g + 1, stride);     \
+            DDC_CIC_GROUP(first_sign, g + 2, stride);     \
+            DDC_CIC_GROUP(first_sign, g + 3, stride);     \
         }                                                 \
     } while (0)
 #endif
@@ -407,31 +420,32 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
  * 2^32.  sum and wsum are unsigned so the wrap behaviour matches; the two
  * accumulation chains are independent, which lets the CPU overlap them.
  */
-#define DDC_CIC_BLOCK_TERM(idx, sgn, weight)                  \
+#define DDC_CIC_BLOCK_TERM(idx, sgn, weight, stride)          \
     do                                                        \
     {                                                         \
-        int32_t ddc_v_ = (int32_t)(p)[(idx)] - adc_offset;    \
+        int32_t ddc_v_ =                                      \
+            (int32_t)(p)[(idx) * (stride)] - adc_offset;      \
         sum  += (uint32_t)((sgn) * ddc_v_);                   \
         wsum += (uint32_t)((sgn) * (weight) * ddc_v_);        \
     } while (0)
 
-#define DDC_CIC_BLOCK_GROUP(first_sign)                       \
+#define DDC_CIC_BLOCK_GROUP(first_sign, stride)               \
     do                                                        \
     {                                                         \
         uint32_t sum = 0;                                     \
         uint32_t wsum = 0;                                    \
         uint32_t u1_old = u1;                                 \
-        DDC_CIC_BLOCK_TERM(0,  +(first_sign), 10);            \
-        DDC_CIC_BLOCK_TERM(2,  -(first_sign),  9);            \
-        DDC_CIC_BLOCK_TERM(4,  +(first_sign),  8);            \
-        DDC_CIC_BLOCK_TERM(6,  -(first_sign),  7);            \
-        DDC_CIC_BLOCK_TERM(8,  +(first_sign),  6);            \
-        DDC_CIC_BLOCK_TERM(10, -(first_sign),  5);            \
-        DDC_CIC_BLOCK_TERM(12, +(first_sign),  4);            \
-        DDC_CIC_BLOCK_TERM(14, -(first_sign),  3);            \
-        DDC_CIC_BLOCK_TERM(16, +(first_sign),  2);            \
-        DDC_CIC_BLOCK_TERM(18, -(first_sign),  1);            \
-        p += 2 * DDC_CIC_DECIM;                               \
+        DDC_CIC_BLOCK_TERM(0, +(first_sign), 10, stride);     \
+        DDC_CIC_BLOCK_TERM(1, -(first_sign),  9, stride);     \
+        DDC_CIC_BLOCK_TERM(2, +(first_sign),  8, stride);     \
+        DDC_CIC_BLOCK_TERM(3, -(first_sign),  7, stride);     \
+        DDC_CIC_BLOCK_TERM(4, +(first_sign),  6, stride);     \
+        DDC_CIC_BLOCK_TERM(5, -(first_sign),  5, stride);     \
+        DDC_CIC_BLOCK_TERM(6, +(first_sign),  4, stride);     \
+        DDC_CIC_BLOCK_TERM(7, -(first_sign),  3, stride);     \
+        DDC_CIC_BLOCK_TERM(8, +(first_sign),  2, stride);     \
+        DDC_CIC_BLOCK_TERM(9, -(first_sign),  1, stride);     \
+        p += DDC_CIC_DECIM * (stride);                        \
         u1 = u1_old + sum;                                    \
         u2 = u2 + 10u * u1_old + wsum;                        \
         {                                                     \
@@ -444,12 +458,12 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
         }                                                     \
     } while (0)
 
-#define DDC_CIC_BLOCK_RUN(first_sign)                         \
+#define DDC_CIC_BLOCK_RUN(first_sign, stride)                 \
     do                                                        \
     {                                                         \
         for (g = 0; g < DDC_CIC_OUTPUT_SAMPLES; g++)          \
         {                                                     \
-            DDC_CIC_BLOCK_GROUP(first_sign);                  \
+            DDC_CIC_BLOCK_GROUP(first_sign, stride);          \
         }                                                     \
     } while (0)
 #endif /* DDC_CIC_BLOCK_UPDATE */
@@ -592,8 +606,15 @@ static inline __attribute__((always_inline)) void ddc_fir_compact(int16_t *hist)
  * The I and Q components are processed separately so that only four 32-bit
  * state variables are live at a time.  A combined I/Q loop was prototyped
  * and measured slightly slower because of register pressure.
+ *
+ * "in" is the first sample of this channel's NCO/2 input.  "stride" is the
+ * uint16_t step between consecutive NCO/2 samples of one component: 2 for
+ * a contiguous per-channel array, 4 for a two-channel interleaved ADC
+ * buffer.  The caller always supplies a compile-time constant.
  */
-DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
+DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st,
+                                    const uint16_t *in,
+                                    int stride)
 {
     int comp;
 
@@ -608,7 +629,8 @@ DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
 #else
         int16_t *cic_dst = st->fir_history[comp] + DDC_FIR_NEW_OFFSET;
 #endif
-        const uint16_t *p = in + comp;   /* I: even, Q: odd samples */
+        /* I: even samples, Q: odd samples; comp * stride/2 selects I or Q. */
+        const uint16_t *p = in + comp * (stride >> 1);
 #if DDC_CIC_OFFSET_SUBTRACT
         const int32_t adc_offset = (int32_t)DDC_ADC_OFFSET;
 #else
@@ -623,20 +645,20 @@ DDC_STAGE_SPEC void ddc_cic_channel(ddc_channel_state_t *st, const uint16_t *in)
 #if DDC_CIC_BLOCK_UPDATE
         if (comp == 0)
         {
-            DDC_CIC_BLOCK_RUN(+1);
+            DDC_CIC_BLOCK_RUN(+1, stride);
         }
         else
         {
-            DDC_CIC_BLOCK_RUN(-1);
+            DDC_CIC_BLOCK_RUN(-1, stride);
         }
 #else
         if (comp == 0)
         {
-            DDC_CIC_RUN(+1);
+            DDC_CIC_RUN(+1, stride);
         }
         else
         {
-            DDC_CIC_RUN(-1);
+            DDC_CIC_RUN(-1, stride);
         }
 #endif
 
@@ -744,7 +766,7 @@ void DDC_Process(
 
     for (ch = 0; ch < DDC_CHANNELS; ch++)
     {
-        ddc_cic_channel(&state->channel[ch], input[ch]);
+        ddc_cic_channel(&state->channel[ch], input[ch], 2);
         ddc_fir_channel(&state->channel[ch], output[ch]);
         ddc_fir_compact_channel(&state->channel[ch]);
     }
@@ -761,6 +783,44 @@ void DDC_Process(
      */
 }
 
+void DDC_ProcessInterleaved(
+    ddc_state_t *state,
+    const uint16_t *input_ch01,
+    const uint16_t *input_ch23,
+    ddc_iq_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES])
+{
+    const uint16_t *pair[2];
+    int p;
+    int lane;
+
+    if (state == NULL || input_ch01 == NULL || input_ch23 == NULL ||
+        output == NULL)
+    {
+        return;
+    }
+
+    /*
+     * Each ADC buffer holds two channels interleaved by sample:
+     *     buffer[2 * n + lane] = channel (2 * p + lane), sample n
+     * so one lane is read with a stride of 4 uint16_t per NCO/2 sample.
+     * No de-interleaving copy is needed; the CIC reads the buffer directly.
+     */
+    pair[0] = input_ch01;
+    pair[1] = input_ch23;
+
+    for (p = 0; p < 2; p++)
+    {
+        for (lane = 0; lane < 2; lane++)
+        {
+            int ch = 2 * p + lane;
+
+            ddc_cic_channel(&state->channel[ch], pair[p] + lane, 4);
+            ddc_fir_channel(&state->channel[ch], output[ch]);
+            ddc_fir_compact_channel(&state->channel[ch]);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Cycle measurement                                                         */
 /* ------------------------------------------------------------------------- */
@@ -775,6 +835,30 @@ void DDC_Process(
 #else
 #define DDC_CYCCNT 0U
 #endif
+
+static void ddc_bench_channel(ddc_state_t *state, int ch,
+                              const uint16_t *in, int stride,
+                              ddc_iq_t *out,
+                              ddc_bench_cycles_t *cycles)
+{
+    uint32_t t0 = DDC_CYCCNT;
+    uint32_t t1;
+    uint32_t t2;
+    uint32_t t3;
+
+    ddc_cic_channel(&state->channel[ch], in, stride);
+    t1 = DDC_CYCCNT;
+
+    ddc_fir_channel(&state->channel[ch], out);
+    t2 = DDC_CYCCNT;
+
+    ddc_fir_compact_channel(&state->channel[ch]);
+    t3 = DDC_CYCCNT;
+
+    cycles->nco_cic += t1 - t0;
+    cycles->fir += t2 - t1;
+    cycles->compact += t3 - t2;
+}
 
 void DDC_ProcessBench(
     ddc_state_t *state,
@@ -805,23 +889,55 @@ void DDC_ProcessBench(
 
     for (ch = 0; ch < DDC_CHANNELS; ch++)
     {
-        uint32_t t0 = DDC_CYCCNT;
-        uint32_t t1;
-        uint32_t t2;
-        uint32_t t3;
+        ddc_bench_channel(state, ch, input[ch], 2, output[ch], cycles);
+    }
 
-        ddc_cic_channel(&state->channel[ch], input[ch]);
-        t1 = DDC_CYCCNT;
+    cycles->total = DDC_CYCCNT - t_start;
+}
 
-        ddc_fir_channel(&state->channel[ch], output[ch]);
-        t2 = DDC_CYCCNT;
+void DDC_ProcessInterleavedBench(
+    ddc_state_t *state,
+    const uint16_t *input_ch01,
+    const uint16_t *input_ch23,
+    ddc_iq_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
+    ddc_bench_cycles_t *cycles)
+{
+    const uint16_t *pair[2];
+    int p;
+    int lane;
+    uint32_t t_start;
 
-        ddc_fir_compact_channel(&state->channel[ch]);
-        t3 = DDC_CYCCNT;
+    if (cycles == NULL)
+    {
+        DDC_ProcessInterleaved(state, input_ch01, input_ch23, output);
+        return;
+    }
 
-        cycles->nco_cic += t1 - t0;
-        cycles->fir += t2 - t1;
-        cycles->compact += t3 - t2;
+    cycles->nco_cic = 0;
+    cycles->fir = 0;
+    cycles->compact = 0;
+    cycles->total = 0;
+
+    if (state == NULL || input_ch01 == NULL || input_ch23 == NULL ||
+        output == NULL)
+    {
+        return;
+    }
+
+    pair[0] = input_ch01;
+    pair[1] = input_ch23;
+
+    t_start = DDC_CYCCNT;
+
+    for (p = 0; p < 2; p++)
+    {
+        for (lane = 0; lane < 2; lane++)
+        {
+            int ch = 2 * p + lane;
+
+            ddc_bench_channel(state, ch, pair[p] + lane, 4, output[ch],
+                              cycles);
+        }
     }
 
     cycles->total = DDC_CYCCNT - t_start;

@@ -25,7 +25,8 @@
  *  Build note:
  *      Compile this module with -O2 or -O3.  The Debug configuration of the
  *      AT32 IDE defaults to -O0, which is not representative of the DDC
- *      cycle cost.  Use DDC_ProcessBench() to measure the NCO+CIC, FIR and
+ *      cycle cost.  Use DDC_ProcessBench() or
+ *      DDC_ProcessInterleavedBench() to measure the NCO+CIC, FIR and
  *      compaction stages separately with DWT->CYCCNT; the specification
  *      limit is 12,902 cycles/call.
  *
@@ -50,6 +51,15 @@ extern "C" {
 #define DDC_INPUT_SAMPLES       640
 #define DDC_OUTPUT_SAMPLES      16
 #define DDC_FIR_TAPS            49
+
+/*
+ * Native ADC DMA layout.  Each of the two ADCs scans two channels, so its
+ * buffer interleaves a channel pair sample by sample:
+ *     buffer[2 * n + 0] = first  channel of the pair, sample n
+ *     buffer[2 * n + 1] = second channel of the pair, sample n
+ */
+#define DDC_CHANNELS_PER_PAIR   2
+#define DDC_INTERLEAVED_SAMPLES (DDC_INPUT_SAMPLES * DDC_CHANNELS_PER_PAIR)
 
 #define DDC_NCO_DECIM           2
 #define DDC_CIC_STAGES          2       /* 2-stage CIC: gain 100       */
@@ -305,6 +315,26 @@ void DDC_Process(
 );
 
 /**
+ * @brief  Process one block straight from the two interleaved ADC buffers.
+ *
+ * @param  state      persistent DDC state, initialised by DDC_Init()
+ * @param  input_ch01 ADC1 buffer: CH0/CH1 interleaved, 1280 uint16 samples
+ * @param  input_ch23 ADC2 buffer: CH2/CH3 interleaved, 1280 uint16 samples
+ * @param  output     four arrays of 16 complex signed 16-bit I/Q samples
+ *
+ * The samples of one channel are spaced 4 uint16_t apart in the pair buffer,
+ * so the NCO/CIC reads the DMA buffer directly with no de-interleaving copy.
+ * The arithmetic and state updates are identical to DDC_Process(), which
+ * remains available for contiguous per-channel input arrays.
+ */
+void DDC_ProcessInterleaved(
+    ddc_state_t *state,
+    const uint16_t *input_ch01,
+    const uint16_t *input_ch23,
+    ddc_iq_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES]
+);
+
+/**
  * @brief  Identical to DDC_Process(), but measures the individual stages
  *         with the Cortex-M DWT cycle counter.
  *
@@ -315,6 +345,18 @@ void DDC_Process(
 void DDC_ProcessBench(
     ddc_state_t *state,
     const uint16_t input[DDC_CHANNELS][DDC_INPUT_SAMPLES],
+    ddc_iq_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
+    ddc_bench_cycles_t *cycles
+);
+
+/**
+ * @brief  Identical to DDC_ProcessInterleaved(), but measures the individual
+ *         stages with the Cortex-M DWT cycle counter.
+ */
+void DDC_ProcessInterleavedBench(
+    ddc_state_t *state,
+    const uint16_t *input_ch01,
+    const uint16_t *input_ch23,
     ddc_iq_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
     ddc_bench_cycles_t *cycles
 );
