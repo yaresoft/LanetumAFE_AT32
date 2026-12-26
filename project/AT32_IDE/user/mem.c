@@ -1,9 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include <stdint.h>
-#include <stddef.h>
-
 /*
  * Cortex-M4 fast memcpy
  *
@@ -265,7 +262,7 @@ void split_copy_ldm_func(const uint16_t * restrict src,
     const uint32_t *s  = (const uint32_t *)__builtin_assume_aligned(src, 4);
     uint32_t *p1 = (uint32_t *)__builtin_assume_aligned(d1, 4);
     uint32_t *p2 = (uint32_t *)__builtin_assume_aligned(d2, 4);
-    uint32_t count = 128;
+    uint32_t count = 160;
 
     __asm__ volatile (
         "1:\n\t"

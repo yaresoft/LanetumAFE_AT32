@@ -261,9 +261,9 @@ void DMA1_Channel1_IRQHandler(void)
     if(ADC_Capture_Ready1==0)
 	{
 		//memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[0],2048);
-		split_copy_ldm_func(&adc1_buffer[0],&ADC_Capture[ADC_Capture_Index1*1024],&ADC_Capture[ADC_Capture_Index1*1024+20480]);
+		split_copy_ldm_func(&adc1_buffer[0],&ADC_Capture[ADC_Capture_Index1*1280],&ADC_Capture[ADC_Capture_Index1*1280+20480]);
     	ADC_Capture_Index1++;
-    	if(ADC_Capture_Index1==20)
+    	if(ADC_Capture_Index1==16)
 		{
     		ADC_Capture_Ready1=1;
 			ADC_Capture_Index1=0;
@@ -280,9 +280,9 @@ void DMA1_Channel1_IRQHandler(void)
     if(ADC_Capture_Ready1==0)
     {
 //    	memcpy(&ADC_Capture[ADC_Capture_Index1*2048],&adc1_buffer[2048/2],2048);
-    	split_copy_ldm_func(&adc1_buffer[1024],&ADC_Capture[ADC_Capture_Index1*1024],&ADC_Capture[ADC_Capture_Index1*1024+20480]);
+    	split_copy_ldm_func(&adc1_buffer[1280],&ADC_Capture[ADC_Capture_Index1*1280],&ADC_Capture[ADC_Capture_Index1*1280+20480]);
     	ADC_Capture_Index1++;
-    	if(ADC_Capture_Index1==20)
+    	if(ADC_Capture_Index1==16)
 		{
     		ADC_Capture_Ready1=1;
     		ADC_Capture_Index1=0;
@@ -324,9 +324,9 @@ void DMA1_Channel2_IRQHandler(void)
     if(ADC_Capture_Ready2==0)
 	{
 //		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[0],2048);
-		split_copy_ldm_func(&adc2_buffer[0],&ADC_Capture[ADC_Capture_Index2*1024+40960],&ADC_Capture[ADC_Capture_Index2*1024+20480+40960]);
+		split_copy_ldm_func(&adc2_buffer[0],&ADC_Capture[ADC_Capture_Index2*1280+40960],&ADC_Capture[ADC_Capture_Index2*1280+20480+40960]);
 		ADC_Capture_Index2++;
-		if(ADC_Capture_Index2==20)
+		if(ADC_Capture_Index2==16)
 		{
 			ADC_Capture_Ready2=1;
 			ADC_Capture_Index2=0;
@@ -343,9 +343,9 @@ void DMA1_Channel2_IRQHandler(void)
     if(ADC_Capture_Ready2==0)
 	{
 //		memcpy(&ADC_Capture[ADC_Capture_Index2*2048+40960],&adc2_buffer[2048/2],2048);
-		split_copy_ldm_func(&adc2_buffer[1024],&ADC_Capture[ADC_Capture_Index2*1024+40960],&ADC_Capture[ADC_Capture_Index2*1024+20480+40960]);
+		split_copy_ldm_func(&adc2_buffer[1280],&ADC_Capture[ADC_Capture_Index2*1280+40960],&ADC_Capture[ADC_Capture_Index2*1280+20480+40960]);
 		ADC_Capture_Index2++;
-		if(ADC_Capture_Index2==20)
+		if(ADC_Capture_Index2==16)
 		{
 			ADC_Capture_Ready2=1;
 			ADC_Capture_Index2=0;

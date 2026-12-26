@@ -34,13 +34,15 @@ static QueueHandle_t g_job_queue;
 /* ===== 命令队列：spiTask 完成一帧 -> cmdProcessorTask 处理 ===== */
 #define CMD_QUEUE_DEPTH  3
 static QueueHandle_t g_cmd_queue;
-__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2048*40];
+__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2560*32];
 volatile int ADC_Capture_Index1=0;
 volatile int ADC_Capture_Index2=0;
 volatile int ADC_Capture_Ready1=0;
 volatile int ADC_Capture_Ready2=0;
 volatile int ADC_Overflow_Count1=0;
 volatile int ADC_Overflow_Count2=0;
+uint32_t idleCount = 0;
+uint32_t cpuLoad=0;
 /* add user code end private define */
 
 /* private macro -------------------------------------------------------------*/
@@ -114,10 +116,13 @@ __WEAK void configureTimerForRunTimeStats(void)
 __WEAK unsigned long getRunTimeCounterValue(void)
 {
 /* add user code begin configureTimerForRunTimeStats */
-
+	static uint32_t last = 0, scaled = 0;
+	    uint32_t now = DWT->CYCCNT;
+	    scaled += (now - last) / (160);
+	    last = now;
+	    return scaled;
 /* add user code end configureTimerForRunTimeStats */
 
-  return 0;
 }
 
 /* add user code begin 1 */
@@ -333,23 +338,10 @@ static void copy_adc_data(
 }
 
 
-#include <stdint.h>
-#include <stddef.h>
-
-#if !defined(__ARM_ARCH_7EM__)
-#error "This implementation requires ARM Cortex-M4 / ARMv7E-M"
-#endif
-
-/*
- * Fast memcpy using LDMIA / STMIA
- *
- * Requirements:
- *   - src and dst must be 4-byte aligned.
- *   - Memory regions must not overlap (standard memcpy semantics).
- *   - len can be any value.
- *
- * Copies 32 bytes per iteration.
- */
+void vApplicationIdleHook( void )
+{
+    idleCount++;
+}
 
 
 void StartDefaultTask(void *pvParameters)
@@ -434,6 +426,9 @@ void StartDefaultTask(void *pvParameters)
 
 	/* create worker task */
 	xTaskCreate(workerTask, "Worker", 512, NULL, 20, NULL);
+	TickType_t xLastWakeTime;
+	const TickType_t xFrequency = pdMS_TO_TICKS(1000); // 周期 100ms
+	xLastWakeTime = xTaskGetTickCount();
 
 	/* add user code end StartDefaultTask 2 */
 
@@ -442,7 +437,10 @@ void StartDefaultTask(void *pvParameters)
   {
   /* add user code begin StartDefaultTask 1 */
 
-		vTaskDelay(100);
+	  vTaskDelayUntil( &xLastWakeTime, xFrequency );
+	  cpuLoad=idleCount;
+	  idleCount=0;
+
 		/* add user code end StartDefaultTask 1 */
   }
 }
@@ -842,12 +840,14 @@ void cmdProcessorTask(void *pvParameters)
 //					ptr[5]=0xFFFFFFFF;//ADC_Overflow_Count2;
 
 
-					DDC_Init(&ddc_state);
-					DDC_ProcessBench(&ddc_state,adcdat1,adcdat2,&ddc_bench);
-					ptr[0]=ddc_bench.nco_cic;
-					ptr[1]=ddc_bench.fir;
-					ptr[2]=ddc_bench.compact;
-					ptr[3]=ddc_bench.total;
+//					DDC_Init(&ddc_state);
+//					DDC_ProcessBench(&ddc_state,adcdat1,adcdat2,&ddc_bench);
+//					ptr[0]=ddc_bench.nco_cic;
+//					ptr[1]=ddc_bench.fir;
+//					ptr[2]=ddc_bench.compact;
+//					ptr[3]=ddc_bench.total;
+
+					vTaskGetRunTimeStats( ptr );
 					LastCommand=AFE_ADC_OVF_CNT;
 					LastResponse=AFE_RESP_OK;
 					packet->sequence=packet->sequence+1;
