@@ -10,9 +10,11 @@
  *     0 -> code[k] = +1
  *     1 -> code[k] = -1
  *
- * Placeholder: this is the 51-chip m-sequence currently used while the
- * project sequence is being confirmed.  Replace it with the actual sequence.
- * The matched-filter CPU cost does not depend on the sign pattern.
+ * This is the default/fallback code passed to MF_Init() at power-on.  The
+ * matched-filter kernel itself is runtime-configurable: a per-device code
+ * can be read from the device configuration area and passed to MF_Init()
+ * without rebuilding the kernel.  This macro remains useful as a fallback
+ * when no provisioned code is present.
  */
 #ifndef MF_BPSK_CODE_BITS
 #define MF_BPSK_CODE_BITS       UINT64_C(0x0001BB49C5E51841)
