@@ -10,7 +10,6 @@
 #include "freertos_app.h"
 #include <mbedtls/sha256.h>
 #include "version.h"
-#include "mf_code.h"
 /* private includes ----------------------------------------------------------*/
 /* add user code begin private includes */
 #include <string.h>
@@ -1013,7 +1012,7 @@ void ddcTask(void *pvParameters)
 {
 	uint32_t notifyBits;
 	DDC_Init(&ddc_state);
-	MF_Init(&mf_state, MF_BPSK_CODE_BITS);
+	MF_Init(&mf_state);
   /* Infinite loop */
   while(1)
   {

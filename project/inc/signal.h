@@ -241,7 +241,6 @@ extern "C" {
  */
 #define MF_TAPS                 51
 #define MF_HISTORY_LEN          68      /* 51 old + 16 new + 1 pad */
-#define MF_PAIR_COUNT           (MF_TAPS / 2)
 
 /* ------------------------------------------------------------------------- */
 /* Data types                                                                */
@@ -264,22 +263,8 @@ typedef struct
 
 typedef struct
 {
-    uint32_t ce;    /* coefficient pair for even-numbered outputs */
-    uint32_t co;    /* coefficient pair for odd-numbered outputs  */
-} mf_pair_t;
-
-typedef struct
-{
     /* History: [channel][I/Q][51 previous + 16 current + 1 pad]. */
     int16_t hist[DDC_CHANNELS][2][MF_HISTORY_LEN];
-
-    /*
-     * Packed coefficient pairs built once by MF_Init() from the runtime
-     * 51-bit code.  The 8-byte alignment lets the kernel load both pairs with
-     * one LDRD.
-     */
-    __attribute__((aligned(8))) mf_pair_t coef[MF_PAIR_COUNT];
-    int32_t edge[2];    /* edge[0] = code[0], edge[1] = code[50] */
 } mf_state_t;
 
 typedef struct
@@ -414,15 +399,11 @@ void DDC_ProcessInterleavedBench(
  *
  * @param  state  matched-filter state, zeroed by this call
  *
- * @param  code_bits  51-chip +/-1 code, bit k set means code[k] = -1,
- *                    bit k clear means code[k] = +1.
- *
- * The coefficient table is built here once and retained in the state.  The
- * full-rate matched filter then consumes 16 complex samples per channel per
- * call.  Changing code_bits requires a new MF_Init() call, which also resets
- * the filter history.
+ * The 51-chip +/-1 code is compiled in from mf_code.h (MF_BPSK_CODE_BITS).
+ * The full-rate matched filter then consumes 16 complex samples per channel
+ * per call.
  */
-void MF_Init(mf_state_t *state, uint64_t code_bits);
+void MF_Init(mf_state_t *state);
 
 /**
  * @brief  Process one 16-sample block of DDC output for all four channels.
