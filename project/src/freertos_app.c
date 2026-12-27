@@ -68,7 +68,6 @@ __attribute__((section(".ramfunc"), noinline)) void split_copy_fast(const uint16
 
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 0 */
-EventGroupHandle_t CommEvent = NULL;
 mbedtls_sha256_context ctx;
 volatile uint8_t spi_resp_buffer[2048];
 /* add user code end 0 */
@@ -408,12 +407,6 @@ void StartDefaultTask(void *pvParameters)
 //	int res=fw_hash_verify(buffer);
 //	t=xTaskGetTickCount()-t;
 //	printf("fw_hash_verify res=%d in %ld ms\r\n",res,t);
-
-	CommEvent = xEventGroupCreate();
-	if (CommEvent == NULL)
-	{
-//		printf("Fail to create CommEvent\r\n");
-	}
 
 	packet->payload.cmd = AFE_CMD_WHO_AM_I;
 	packet->payload.response = 0;
@@ -904,7 +897,7 @@ void cmdProcessorTask(void *pvParameters)
 void spiTask(void *pvParameters)
 {
   /* add user code begin spiTask 0 */
-	EventBits_t uxBits;
+	uint32_t notifyBits;
 
   /* add user code end spiTask 0 */
 
@@ -920,9 +913,9 @@ void spiTask(void *pvParameters)
   {
   /* add user code begin spiTask 1 */
 
-		uxBits = xEventGroupWaitBits(CommEvent, EV_SPI_TX_DONE, pdTRUE, pdFALSE, portMAX_DELAY);
+		(void)xTaskNotifyWait(0, EV_SPI_TX_DONE, &notifyBits, portMAX_DELAY);
 
-		if ((uxBits & EV_SPI_TX_DONE) != 0)
+		if ((notifyBits & EV_SPI_TX_DONE) != 0)
 		{
 			if (SubFrameIndex < SubFrameCount-1)
 			{
@@ -1017,7 +1010,7 @@ void workerTask(void *pvParameters)
 /* add user code begin 2 */
 void ddcTask(void *pvParameters)
 {
-	EventBits_t uxBits;
+	uint32_t notifyBits;
 	DDC_Init(&ddc_state);
 	MF_Init(&mf_state);
   /* Infinite loop */
@@ -1025,9 +1018,10 @@ void ddcTask(void *pvParameters)
   {
   /* add user code begin ddcTask 1 */
 
-	uxBits = xEventGroupWaitBits(CommEvent, EV_ADC_DATA0_RDY|EV_ADC_DATA1_RDY, pdTRUE, pdFALSE, portMAX_DELAY);
+	(void)xTaskNotifyWait(0, EV_ADC_DATA0_RDY|EV_ADC_DATA1_RDY, &notifyBits,
+	                      portMAX_DELAY);
 
-	if((uxBits & EV_ADC_DATA0_RDY)!= 0)
+	if((notifyBits & EV_ADC_DATA0_RDY)!= 0)
 	{
 		DDC_ProcessInterleaved(&ddc_state,
 		                       (const uint16_t *)&adc1_buffer[0],
@@ -1038,7 +1032,7 @@ void ddcTask(void *pvParameters)
 		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
 
 	}
-	if((uxBits & EV_ADC_DATA1_RDY)!= 0)
+	if((notifyBits & EV_ADC_DATA1_RDY)!= 0)
 	{
 		DDC_ProcessInterleaved(&ddc_state,
 		                       (const uint16_t *)&adc1_buffer[1280],

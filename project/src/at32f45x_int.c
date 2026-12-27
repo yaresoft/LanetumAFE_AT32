@@ -261,17 +261,12 @@ void DMA1_Channel1_IRQHandler(void)
 
     if(ADC_DATA0_Ready)
     {
-    	if(CommEvent)
+		if(ddcTask_handle != NULL)
 		{
-			BaseType_t xHigherPriorityTaskWoken, xResult;
-			xHigherPriorityTaskWoken = pdFALSE;
-			xResult = xEventGroupSetBitsFromISR(CommEvent, EV_ADC_DATA0_RDY, &xHigherPriorityTaskWoken );
-
-			/* Was the message posted successfully? */
-			if( xResult != pdFAIL )
-			{
-				portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
-			}
+			BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+			(void)xTaskNotifyFromISR(ddcTask_handle, EV_ADC_DATA0_RDY, eSetBits,
+			                         &xHigherPriorityTaskWoken);
+			portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
 		}
     	ADC_DATA0_Ready=0;
     }else
@@ -300,17 +295,12 @@ void DMA1_Channel1_IRQHandler(void)
     dma_flag_clear(DMA1_FDT1_FLAG);
     if(ADC_DATA1_Ready)
     {
-    	if(CommEvent)
+		if(ddcTask_handle != NULL)
 		{
-			BaseType_t xHigherPriorityTaskWoken, xResult;
-			xHigherPriorityTaskWoken = pdFALSE;
-			xResult = xEventGroupSetBitsFromISR(CommEvent, EV_ADC_DATA1_RDY, &xHigherPriorityTaskWoken );
-
-			/* Was the message posted successfully? */
-			if( xResult != pdFAIL )
-			{
-				portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
-			}
+			BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+			(void)xTaskNotifyFromISR(ddcTask_handle, EV_ADC_DATA1_RDY, eSetBits,
+			                         &xHigherPriorityTaskWoken);
+			portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
 		}
     	ADC_DATA1_Ready=0;
     }else
@@ -364,17 +354,12 @@ void DMA1_Channel2_IRQHandler(void)
     dma_flag_clear(DMA1_HDT2_FLAG);
     if(ADC_DATA0_Ready)
     {
-    	if(CommEvent)
+		if(ddcTask_handle != NULL)
 		{
-			BaseType_t xHigherPriorityTaskWoken, xResult;
-			xHigherPriorityTaskWoken = pdFALSE;
-			xResult = xEventGroupSetBitsFromISR(CommEvent, EV_ADC_DATA0_RDY, &xHigherPriorityTaskWoken );
-
-			/* Was the message posted successfully? */
-			if( xResult != pdFAIL )
-			{
-				portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
-			}
+			BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+			(void)xTaskNotifyFromISR(ddcTask_handle, EV_ADC_DATA0_RDY, eSetBits,
+			                         &xHigherPriorityTaskWoken);
+			portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
 		}
     	ADC_DATA0_Ready=0;
     }else
@@ -403,17 +388,12 @@ void DMA1_Channel2_IRQHandler(void)
     dma_flag_clear(DMA1_FDT2_FLAG);
     if(ADC_DATA1_Ready)
     {
-    	if(CommEvent)
+		if(ddcTask_handle != NULL)
 		{
-			BaseType_t xHigherPriorityTaskWoken, xResult;
-			xHigherPriorityTaskWoken = pdFALSE;
-			xResult = xEventGroupSetBitsFromISR(CommEvent, EV_ADC_DATA1_RDY, &xHigherPriorityTaskWoken );
-
-			/* Was the message posted successfully? */
-			if( xResult != pdFAIL )
-			{
-				portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
-			}
+			BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+			(void)xTaskNotifyFromISR(ddcTask_handle, EV_ADC_DATA1_RDY, eSetBits,
+			                         &xHigherPriorityTaskWoken);
+			portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
 		}
     	ADC_DATA1_Ready=0;
     }else
@@ -547,24 +527,12 @@ void DMA2_Channel1_IRQHandler(void)
     /* add user code begin DMA2_FDT1_FLAG */
     /* handle full data transfer and clear flag */
     dma_flag_clear(DMA2_FDT1_FLAG);
-    if(CommEvent)
+    if(spi_handle != NULL)
     {
-    	BaseType_t xHigherPriorityTaskWoken, xResult;
-
-    		/* xHigherPriorityTaskWoken must be initialised to pdFALSE. */
-    	xHigherPriorityTaskWoken = pdFALSE;
-
-    	xResult = xEventGroupSetBitsFromISR(CommEvent, EV_SPI_TX_DONE, &xHigherPriorityTaskWoken );
-
-    	/* Was the message posted successfully? */
-    	if( xResult != pdFAIL )
-    	{
-    		/* If xHigherPriorityTaskWoken is now set to pdTRUE then a context
-    		   switch should be requested. The macro used is port specific and will
-    		   be either portYIELD_FROM_ISR() or portEND_SWITCHING_ISR() - refer to
-    		   the documentation page for the port being used. */
-    		portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
-    	}
+        BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+        (void)xTaskNotifyFromISR(spi_handle, EV_SPI_TX_DONE, eSetBits,
+                                 &xHigherPriorityTaskWoken);
+        portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
     }
     /* add user code end DMA2_FDT1_FLAG */ 
   }
@@ -598,25 +566,7 @@ void DMA2_Channel2_IRQHandler(void)
     /* add user code begin DMA2_FDT2_FLAG */
     /* handle full data transfer and clear flag */
     dma_flag_clear(DMA2_FDT2_FLAG);
-    if(CommEvent)
-    {
-		BaseType_t xHigherPriorityTaskWoken, xResult;
-
-			/* xHigherPriorityTaskWoken must be initialised to pdFALSE. */
-		xHigherPriorityTaskWoken = pdFALSE;
-
-		xResult = xEventGroupSetBitsFromISR(CommEvent, EV_SPI_RX_DONE, &xHigherPriorityTaskWoken );
-
-		/* Was the message posted successfully? */
-		if( xResult != pdFAIL )
-		{
-			/* If xHigherPriorityTaskWoken is now set to pdTRUE then a context
-			   switch should be requested. The macro used is port specific and will
-			   be either portYIELD_FROM_ISR() or portEND_SWITCHING_ISR() - refer to
-			   the documentation page for the port being used. */
-			portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
-		}
-    }
+    /* SPI RX event has no consumer; no notification is sent. */
     /* add user code end DMA2_FDT2_FLAG */ 
   }
 

@@ -122,9 +122,8 @@ typedef struct {
 
 /* exported macro ------------------------------------------------------------*/
 /* add user code begin exported macro */
-#define EV_SPI_RX_DONE 		(1<<0)
+/* Task notification bits used instead of ISR event-group signaling. */
 #define EV_SPI_TX_DONE 		(1<<1)
-#define EV_CMD_READY 		(1<<2)
 #define EV_ADC_DATA0_RDY 	(1<<3)
 #define EV_ADC_DATA1_RDY 	(1<<5)
 /* add user code end exported macro */
@@ -144,7 +143,6 @@ void ddcTask(void *pvParameters);
 
 /* add user code begin 0 */
 extern int SubFrameIndex;
-extern EventGroupHandle_t CommEvent;
 extern volatile uint8_t spi_buffer[2048];
 extern volatile uint16_t adc1_buffer[2560];
 extern volatile uint16_t adc2_buffer[2560];
