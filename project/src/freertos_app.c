@@ -82,14 +82,20 @@ TaskHandle_t ddcTask_handle;
 
 /* Idle task control block and stack */
 static StackType_t idle_task_stack[configMINIMAL_STACK_SIZE];
+#if (configUSE_TIMERS == 1)
 static StackType_t timer_task_stack[configTIMER_TASK_STACK_DEPTH];
+#endif
 
 static StaticTask_t idle_task_tcb;
+#if (configUSE_TIMERS == 1)
 static StaticTask_t timer_task_tcb;
+#endif
 
 /* External Idle and Timer task static memory allocation functions */
 extern void vApplicationGetIdleTaskMemory( StaticTask_t ** ppxIdleTaskTCBBuffer, StackType_t ** ppxIdleTaskStackBuffer, uint32_t *pulIdleTaskStackSize );
+#if (configUSE_TIMERS == 1)
 extern void vApplicationGetTimerTaskMemory( StaticTask_t ** ppxTimerTaskTCBBuffer, StackType_t ** ppxTimerTaskStackBuffer, uint32_t * pulTimerTaskStackSize );
+#endif
 
 /*
   vApplicationGetIdleTaskMemory gets called when configSUPPORT_STATIC_ALLOCATION
@@ -105,12 +111,14 @@ void vApplicationGetIdleTaskMemory( StaticTask_t ** ppxIdleTaskTCBBuffer, StackT
   vApplicationGetTimerTaskMemory gets called when configSUPPORT_STATIC_ALLOCATION
   equals to 1 and is required for static memory allocation support.
 */
+#if (configUSE_TIMERS == 1)
 void vApplicationGetTimerTaskMemory( StaticTask_t ** ppxTimerTaskTCBBuffer, StackType_t ** ppxTimerTaskStackBuffer, uint32_t * pulTimerTaskStackSize )
 {
   *ppxTimerTaskTCBBuffer = &timer_task_tcb;
   *ppxTimerTaskStackBuffer = &timer_task_stack[0];
   *pulTimerTaskStackSize = (uint32_t)configTIMER_TASK_STACK_DEPTH;
 }
+#endif
 
 /* Functions needed when configGENERATE_RUN_TIME_STATS is on */
 __WEAK void configureTimerForRunTimeStats(void)
