@@ -21,6 +21,7 @@
  */
 
 #include "signal.h"
+#include "mf_code.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -162,8 +163,10 @@ _Static_assert(((DDC_CHANNELS / DDC_CHANNELS_PER_PAIR) == 2) &&
                ((DDC_CHANNELS % DDC_CHANNELS_PER_PAIR) == 0),
                "interleaved API expects two two-channel ADC buffers");
 _Static_assert((MF_TAPS % 2) == 1, "matched-filter tap count must be odd");
-_Static_assert(MF_PAIR_COUNT == ((MF_TAPS - 1) / 2),
-               "matched-filter pair count mismatch");
+_Static_assert(MF_TAPS == 51,
+               "matched-filter kernel is specialized for 51 taps");
+_Static_assert((((uint64_t)(MF_BPSK_CODE_BITS)) >> MF_TAPS) == 0,
+               "matched-filter code has bits above the 51 chips");
 _Static_assert((MF_HISTORY_LEN % 2) == 0,
                "matched-filter history row must be word aligned");
 _Static_assert((offsetof(mf_state_t, hist) % 4) == 0,
@@ -283,19 +286,6 @@ ddc_state_t ddc_state;
 /* ------------------------------------------------------------------------- */
 /* Small helpers                                                             */
 /* ------------------------------------------------------------------------- */
-static inline int16_t ddc_sat16(int32_t v)
-{
-    if (v > 32767)
-    {
-        return (int16_t)32767;
-    }
-    if (v < -32768)
-    {
-        return (int16_t)-32768;
-    }
-    return (int16_t)v;
-}
-
 static inline uint32_t ddc_ld32(const int16_t *p)
 {
 #if DDC_HAVE_CMSIS_DSP
@@ -369,6 +359,12 @@ static inline int32_t ddc_smlad(uint32_t a, uint32_t b, int32_t acc)
  * One CIC output group: ten NCO/2 samples of one component (= 20 ADC
  * samples of this channel), then the two comb stages and the scaling into
  * the FIR history.  This is the CIC /10 decimation for the I/Q stream.
+ *
+ * For a 12-bit ADC input the CIC output after the >>3 scaling is bounded by
+ * +/-25,600 (the two-stage CIC has gain 100 and the alternating NCO signs
+ * split the triangular impulse response into two equal halves of 50).  The
+ * value therefore always fits int16_t, so no saturation check is needed
+ * here.  Removing that check saves a compare/branch per output sample.
  */
 #define DDC_CIC_GROUP(first_sign, out_idx, stride)        \
     do                                                    \
@@ -392,7 +388,7 @@ static inline int32_t ddc_smlad(uint32_t a, uint32_t b, int32_t acc)
             int32_t  y  = (int32_t)c2;                    \
             int32_t  v  = (y + (1 << (DDC_CIC_TO_FIR_SHIFT - 1))) \
                           >> DDC_CIC_TO_FIR_SHIFT;        \
-            cic_dst[(out_idx)] = ddc_sat16(v);            \
+            cic_dst[(out_idx)] = (int16_t)v;              \
         }                                                 \
     } while (0)
 
@@ -475,7 +471,7 @@ static inline int32_t ddc_smlad(uint32_t a, uint32_t b, int32_t acc)
             int32_t  y  = (int32_t)c2;                        \
             int32_t  v  = (y + (1 << (DDC_CIC_TO_FIR_SHIFT - 1))) \
                           >> DDC_CIC_TO_FIR_SHIFT;            \
-            cic_dst[g] = ddc_sat16(v);                        \
+            cic_dst[g] = (int16_t)v;                          \
         }                                                     \
     } while (0)
 
@@ -511,14 +507,10 @@ int16_t ddc_fir_quantize(int32_t acc)
     int32_t y = (acc + (1 << (DDC_FIR_OUT_SHIFT - 1)))
                 >> DDC_FIR_OUT_SHIFT;
 
-    if (y > 32767)
-    {
-        return (int16_t)32767;
-    }
-    if (y < -32768)
-    {
-        return (int16_t)-32768;
-    }
+    /*
+     * With the 49-tap table the worst-case FIR output magnitude is
+     * 2,001,689,600 >> 19 ~= 3,817, so the result cannot leave int16_t.
+     */
     return (int16_t)y;
 }
 
@@ -595,7 +587,7 @@ static inline void ddc_fir_run(const int16_t *hist, int16_t *out)
 }
 
 /*
- * Retain the newest 82 samples for the next block.  The source starts 32
+ * Retain the newest 50 samples for the next block.  The source starts 32
  * samples into the buffer and the destination is the front; the regions
  * overlap, so the copy is performed forwards (destination below source),
  * which is safe.  The loop is deliberately not written as memcpy().
@@ -605,7 +597,7 @@ static inline __attribute__((always_inline)) void ddc_fir_compact(int16_t *hist)
     /*
      * Volatile prevents the compiler from replacing the overlapping copy
      * with a call to memmove()/memcpy(); the explicit word loop is much
-     * cheaper for this fixed 164-byte size on Cortex-M4.
+     * cheaper for this fixed 100-byte size on Cortex-M4.
      */
     volatile uint32_t *dst = (volatile uint32_t *)(void *)hist;
     const uint32_t *src =
@@ -851,15 +843,36 @@ void DDC_ProcessInterleaved(
 #define MF_UNROLL_PRAGMA
 #endif
 
-static inline uint32_t mf_pack_pair(int16_t lo, int16_t hi)
-{
-    return (uint32_t)(uint16_t)lo | ((uint32_t)(uint16_t)hi << 16);
-}
+/*
+ * Compile-time coefficient expansion.  MF_BPSK_CODE_BITS comes from
+ * mf_code.h: bit k = 1 means code[k] = -1, bit k = 0 means +1.  These
+ * expressions are constant-folded, so the SMLAD coefficient operands are
+ * constants instead of coefficient-table loads.
+ */
+#define MF_BIT(k)       ((((uint64_t)(MF_BPSK_CODE_BITS)) >> (k)) & 1u)
+#define MF_SIGN(k)      (MF_BIT(k) ? (int16_t)-1 : (int16_t)1)
+#define MF_PACK_PAIR(ka, kb)                                  \
+    ((uint32_t)(uint16_t)MF_SIGN(ka) |                        \
+     ((uint32_t)(uint16_t)MF_SIGN(kb) << 16))
+#define MF_COEF_EVEN(t) MF_PACK_PAIR(49 - 2 * (t), 48 - 2 * (t))
+#define MF_COEF_ODD(t)  MF_PACK_PAIR(50 - 2 * (t), 49 - 2 * (t))
 
-static inline int16_t mf_normalize(int8_t v)
-{
-    return (v < 0) ? (int16_t)-1 : (int16_t)1;
-}
+/*
+ * One coefficient-pair step for two adjacent even/odd output pairs.
+ * Each step consumes two 32-bit sample-pair loads and performs four SMLADs.
+ */
+#define MF_STEP(t)                                            \
+    do                                                        \
+    {                                                         \
+        uint32_t mf_w0_ = ddc_ld32(p + 2 * (t));              \
+        uint32_t mf_w1_ = ddc_ld32(p + 2 + 2 * (t));          \
+        uint32_t mf_ce_ = MF_COEF_EVEN(t);                    \
+        uint32_t mf_co_ = MF_COEF_ODD(t);                     \
+        acc_e0 = DDC_SMLAD(mf_ce_, mf_w0_, acc_e0);           \
+        acc_o0 = DDC_SMLAD(mf_co_, mf_w0_, acc_o0);           \
+        acc_e1 = DDC_SMLAD(mf_ce_, mf_w1_, acc_e1);           \
+        acc_o1 = DDC_SMLAD(mf_co_, mf_w1_, acc_o1);           \
+    } while (0)
 
 /*
  * Retain the newest 51 samples: hist[16..66] -> hist[0..50].
@@ -910,16 +923,13 @@ static inline void mf_load_block(
  * Process one component (I or Q) of one channel.  Outputs are produced in
  * groups of four consecutive samples.  Within a group, output j and j+1
  * share the same 25 aligned sample-pair loads; only the coefficient pair
- * and the edge tap differ.  This keeps the sample loads at one per output
- * pair instead of one per output.
+ * and the edge tap differ.  Coefficients are compile-time constants, so
+ * there are no coefficient-table loads in the inner loop.
  */
-static void mf_process_component(int16_t *hist, const mf_state_t *state,
-                                 int32_t *out)
+static void mf_process_component(int16_t *hist, int32_t *out)
 {
-    const uint32_t *coef_even = state->coef_even;
-    const uint32_t *coef_odd = state->coef_odd;
-    int32_t edge_first = state->coef_first;
-    int32_t edge_last = state->coef_last;
+    int32_t edge_first = MF_SIGN(0);
+    int32_t edge_last = MF_SIGN(MF_TAPS - 1);
     int g;
 
     for (g = 0; g < DDC_OUTPUT_SAMPLES / 4; g++)
@@ -930,21 +940,32 @@ static void mf_process_component(int16_t *hist, const mf_state_t *state,
         int32_t acc_o0 = 0;
         int32_t acc_e1 = 0;
         int32_t acc_o1 = 0;
-        int t;
 
-        MF_UNROLL_PRAGMA
-        for (t = 0; t < MF_PAIR_COUNT; t++)
-        {
-            uint32_t w0 = ddc_ld32(p + 2 * t);
-            uint32_t w1 = ddc_ld32(p + 2 + 2 * t);
-            uint32_t ce = coef_even[t];
-            uint32_t co = coef_odd[t];
-
-            acc_e0 = DDC_SMLAD(ce, w0, acc_e0);
-            acc_o0 = DDC_SMLAD(co, w0, acc_o0);
-            acc_e1 = DDC_SMLAD(ce, w1, acc_e1);
-            acc_o1 = DDC_SMLAD(co, w1, acc_o1);
-        }
+        MF_STEP(0);
+        MF_STEP(1);
+        MF_STEP(2);
+        MF_STEP(3);
+        MF_STEP(4);
+        MF_STEP(5);
+        MF_STEP(6);
+        MF_STEP(7);
+        MF_STEP(8);
+        MF_STEP(9);
+        MF_STEP(10);
+        MF_STEP(11);
+        MF_STEP(12);
+        MF_STEP(13);
+        MF_STEP(14);
+        MF_STEP(15);
+        MF_STEP(16);
+        MF_STEP(17);
+        MF_STEP(18);
+        MF_STEP(19);
+        MF_STEP(20);
+        MF_STEP(21);
+        MF_STEP(22);
+        MF_STEP(23);
+        MF_STEP(24);
 
         acc_e0 += edge_last * (int32_t)hist[j0 + 1];
         acc_o0 += edge_first * (int32_t)hist[j0 + 52];
@@ -958,13 +979,12 @@ static void mf_process_component(int16_t *hist, const mf_state_t *state,
     }
 }
 
-void MF_Init(mf_state_t *state, const int8_t code[MF_TAPS])
+void MF_Init(mf_state_t *state)
 {
     volatile uint32_t *p;
     size_t n;
-    int t;
 
-    if (state == NULL || code == NULL)
+    if (state == NULL)
     {
         return;
     }
@@ -974,19 +994,6 @@ void MF_Init(mf_state_t *state, const int8_t code[MF_TAPS])
     {
         p[n] = 0;
     }
-
-    for (t = 0; t < MF_PAIR_COUNT; t++)
-    {
-        int16_t c49 = mf_normalize(code[49 - 2 * t]);
-        int16_t c48 = mf_normalize(code[48 - 2 * t]);
-        int16_t c50 = mf_normalize(code[50 - 2 * t]);
-
-        state->coef_even[t] = mf_pack_pair(c49, c48);
-        state->coef_odd[t] = mf_pack_pair(c50, c49);
-    }
-
-    state->coef_first = mf_normalize(code[0]);
-    state->coef_last = mf_normalize(code[MF_TAPS - 1]);
 }
 
 void MF_Process(
@@ -1005,10 +1012,8 @@ void MF_Process(
 
     for (ch = 0; ch < DDC_CHANNELS; ch++)
     {
-        mf_process_component(state->hist[ch][0], state,
-                             &output[ch][0].i);
-        mf_process_component(state->hist[ch][1], state,
-                             &output[ch][0].q);
+        mf_process_component(state->hist[ch][0], &output[ch][0].i);
+        mf_process_component(state->hist[ch][1], &output[ch][0].q);
         mf_compact(state->hist[ch][0]);
         mf_compact(state->hist[ch][1]);
     }

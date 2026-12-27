@@ -39,20 +39,6 @@ __attribute__((aligned(4))) volatile  uint16_t ADC_RAW[DDC_CHANNELS][DDC_INPUT_S
 __attribute__((aligned(4))) volatile  ddc_iq_t DDC_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 __attribute__((aligned(4))) volatile  mf_iq32_t MF_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 static mf_state_t mf_state;
-
-/*
- * 51-chip +/-1 BPSK code.  PLACEHOLDER: replace with the project's actual
- * sequence.  The matched-filter CPU cost is independent of the sign pattern.
- */
-static const int8_t mf_bpsk_code[MF_TAPS] =
-{
-    -1,  1,  1,  1,  1,  1, -1,  1,  1,  1,
-     1, -1, -1,  1,  1,  1, -1,  1, -1,  1,
-     1, -1, -1, -1, -1,  1, -1,  1,  1,  1,
-    -1, -1, -1,  1,  1, -1,  1,  1, -1,  1,
-    -1, -1,  1, -1, -1, -1,  1, -1, -1,  1,
-     1
-};
 volatile int ADC_Capture_Index1=0;
 volatile int ADC_Capture_Index2=0;
 volatile int ADC_DATA0_Ready=0;
@@ -1025,7 +1011,7 @@ void ddcTask(void *pvParameters)
 {
 	EventBits_t uxBits;
 	DDC_Init(&ddc_state);
-	MF_Init(&mf_state, mf_bpsk_code);
+	MF_Init(&mf_state);
   /* Infinite loop */
   while(1)
   {

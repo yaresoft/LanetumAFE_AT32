@@ -241,7 +241,6 @@ extern "C" {
  */
 #define MF_TAPS                 51
 #define MF_HISTORY_LEN          68      /* 51 old + 16 new + 1 pad */
-#define MF_PAIR_COUNT           (MF_TAPS / 2)
 
 /* ------------------------------------------------------------------------- */
 /* Data types                                                                */
@@ -266,19 +265,6 @@ typedef struct
 {
     /* History: [channel][I/Q][51 previous + 16 current + 1 pad]. */
     int16_t hist[DDC_CHANNELS][2][MF_HISTORY_LEN];
-
-    /*
-     * Packed coefficient pairs for the two output phases.  Both tables are
-     * built from the supplied +/-1 code by MF_Init():
-     *     coef_even[t] = (code[49 - 2t], code[48 - 2t])
-     *     coef_odd[t]  = (code[50 - 2t], code[49 - 2t])
-     * Low half is the first coefficient.  The edge taps are code[50] for
-     * even outputs and code[0] for odd outputs.
-     */
-    uint32_t coef_even[MF_PAIR_COUNT];
-    uint32_t coef_odd[MF_PAIR_COUNT];
-    int16_t coef_first;
-    int16_t coef_last;
 } mf_state_t;
 
 typedef struct
@@ -409,16 +395,15 @@ void DDC_ProcessInterleavedBench(
 );
 
 /**
- * @brief  Initialise a matched-filter state and build its pair tables.
+ * @brief  Initialise a matched-filter state.
  *
- * @param  state  matched-filter state, zeroed and prepared by this call
- * @param  code   51-chip sequence; each element must be +1 or -1.  code[k]
- *                is the coefficient applied to x[n-k].
+ * @param  state  matched-filter state, zeroed by this call
  *
- * The history is cleared.  The full-rate matched filter then consumes 16
- * complex samples per channel per call.
+ * The 51-chip +/-1 code is compiled in from mf_code.h (MF_BPSK_CODE_BITS).
+ * The full-rate matched filter then consumes 16 complex samples per channel
+ * per call.
  */
-void MF_Init(mf_state_t *state, const int8_t code[MF_TAPS]);
+void MF_Init(mf_state_t *state);
 
 /**
  * @brief  Process one 16-sample block of DDC output for all four channels.
