@@ -37,6 +37,22 @@ static QueueHandle_t g_cmd_queue;
 __attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2560*32];
 __attribute__((aligned(4))) volatile  uint16_t ADC_RAW[DDC_CHANNELS][DDC_INPUT_SAMPLES];
 __attribute__((aligned(4))) volatile  ddc_iq_t DDC_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
+__attribute__((aligned(4))) volatile  mf_iq32_t MF_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
+static mf_state_t mf_state;
+
+/*
+ * 51-chip +/-1 BPSK code.  PLACEHOLDER: replace with the project's actual
+ * sequence.  The matched-filter CPU cost is independent of the sign pattern.
+ */
+static const int8_t mf_bpsk_code[MF_TAPS] =
+{
+    -1,  1,  1,  1,  1,  1, -1,  1,  1,  1,
+     1, -1, -1,  1,  1,  1, -1,  1, -1,  1,
+     1, -1, -1, -1, -1,  1, -1,  1,  1,  1,
+    -1, -1, -1,  1,  1, -1,  1,  1, -1,  1,
+    -1, -1,  1, -1, -1, -1,  1, -1, -1,  1,
+     1
+};
 volatile int ADC_Capture_Index1=0;
 volatile int ADC_Capture_Index2=0;
 volatile int ADC_DATA0_Ready=0;
@@ -1009,6 +1025,7 @@ void ddcTask(void *pvParameters)
 {
 	EventBits_t uxBits;
 	DDC_Init(&ddc_state);
+	MF_Init(&mf_state, mf_bpsk_code);
   /* Infinite loop */
   while(1)
   {
@@ -1021,7 +1038,10 @@ void ddcTask(void *pvParameters)
 		DDC_ProcessInterleaved(&ddc_state,
 		                       (const uint16_t *)&adc1_buffer[0],
 		                       (const uint16_t *)&adc2_buffer[0],
-		                       DDC_OUT);
+		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
+		MF_Process(&mf_state,
+		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
+		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
 
 	}
 	if((uxBits & EV_ADC_DATA1_RDY)!= 0)
@@ -1029,7 +1049,10 @@ void ddcTask(void *pvParameters)
 		DDC_ProcessInterleaved(&ddc_state,
 		                       (const uint16_t *)&adc1_buffer[1280],
 		                       (const uint16_t *)&adc2_buffer[1280],
-		                       DDC_OUT);
+		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
+		MF_Process(&mf_state,
+		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
+		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
 
 	}
 

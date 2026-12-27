@@ -151,6 +151,7 @@ extern volatile uint16_t adc2_buffer[2560];
 extern volatile uint8_t ADC_Capture[2560*32];
 extern volatile  uint16_t ADC_RAW[DDC_CHANNELS][DDC_INPUT_SAMPLES];
 extern volatile  ddc_iq_t DDC_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
+extern volatile mf_iq32_t MF_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 extern volatile int ADC_DATA0_Ready;
 extern volatile int ADC_DATA1_Ready;
 extern volatile int ADC_Capture_Index1;

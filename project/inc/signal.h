@@ -19,7 +19,7 @@
  *      NCO output             : signed 16-bit (select / negate only)
  *      CIC integrator / comb  : signed 32-bit
  *      FIR coefficients       : signed Q15
- *      FIR accumulator        : signed 64-bit
+ *      FIR accumulator        : signed 32-bit (custom engine; CMSIS uses 64)
  *      DDC output             : signed 16-bit I and Q
  *
  *  Build note:
@@ -121,7 +121,7 @@ extern "C" {
 /*
  * FIR engine selection.
  *
- *   0 = custom packed-SMLALD kernel (default; best measured)
+ *   0 = custom packed-SMLAD kernel with a 32-bit accumulator (default)
  *   1 = CMSIS-DSP arm_fir_decimate_q15 (64-bit accumulator, compact loop)
  *
  * The CMSIS engine uses a CIC->FIR shift of 7 and the Q15 table in
@@ -216,14 +216,32 @@ extern "C" {
  *   20 = fully unrolled (recommended; best measured)
  *   10 / 4 / 1 = partially or fully rolled (smaller code, more loop control)
  *
- * Measured on the AT32F455: unroll=20 gives FIR 24,758 cycles, unroll=1 gives
- * 45,866 cycles.  The rolled loop loses badly because the load -> SMLALD ->
- * accumulator dependency chain is not hidden; the unrolled body lets the
- * compiler interleave independent loads and MACs.  Keep 20.
+ * The earlier 81-tap, 64-bit kernel measured 24,758 cycles at unroll=20 and
+ * 45,866 cycles at unroll=1.  The rolled loop loses badly because the
+ * load -> MAC -> accumulator dependency chain is not hidden; the unrolled
+ * body lets the compiler interleave independent loads and MACs.  Keep 20.
  */
 #ifndef DDC_FIR_UNROLL
 #define DDC_FIR_UNROLL          20
 #endif
+
+/* ------------------------------------------------------------------------- */
+/* 51-tap +/-1 BPSK matched filter                                          */
+/* ------------------------------------------------------------------------- */
+/*
+ * The matched filter runs at the DDC output rate (62.5 kSPS per channel) and
+ * produces a full-rate output for every complex DDC sample.  It is a real
+ * FIR applied independently to I and Q:
+ *
+ *     y[n] = sum(k = 0 .. 50) code[k] * x[n - k],   code[k] = +/-1
+ *
+ * Each 16-sample DDC block therefore produces 16 complex matched-filter
+ * outputs per channel.  The history keeps the previous 51 samples plus the
+ * 16 new samples; one extra entry makes every row word aligned.
+ */
+#define MF_TAPS                 51
+#define MF_HISTORY_LEN          68      /* 51 old + 16 new + 1 pad */
+#define MF_PAIR_COUNT           (MF_TAPS / 2)
 
 /* ------------------------------------------------------------------------- */
 /* Data types                                                                */
@@ -233,6 +251,35 @@ typedef struct
     int16_t i;
     int16_t q;
 } ddc_iq_t;
+
+/*
+ * Full precision matched-filter output.  A 51-tap +/-1 correlation of signed
+ * 16-bit inputs needs at most 51 * 32768, which fits comfortably in int32.
+ */
+typedef struct
+{
+    int32_t i;
+    int32_t q;
+} mf_iq32_t;
+
+typedef struct
+{
+    /* History: [channel][I/Q][51 previous + 16 current + 1 pad]. */
+    int16_t hist[DDC_CHANNELS][2][MF_HISTORY_LEN];
+
+    /*
+     * Packed coefficient pairs for the two output phases.  Both tables are
+     * built from the supplied +/-1 code by MF_Init():
+     *     coef_even[t] = (code[49 - 2t], code[48 - 2t])
+     *     coef_odd[t]  = (code[50 - 2t], code[49 - 2t])
+     * Low half is the first coefficient.  The edge taps are code[50] for
+     * even outputs and code[0] for odd outputs.
+     */
+    uint32_t coef_even[MF_PAIR_COUNT];
+    uint32_t coef_odd[MF_PAIR_COUNT];
+    int16_t coef_first;
+    int16_t coef_last;
+} mf_state_t;
 
 typedef struct
 {
@@ -359,6 +406,34 @@ void DDC_ProcessInterleavedBench(
     const uint16_t *input_ch23,
     ddc_iq_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
     ddc_bench_cycles_t *cycles
+);
+
+/**
+ * @brief  Initialise a matched-filter state and build its pair tables.
+ *
+ * @param  state  matched-filter state, zeroed and prepared by this call
+ * @param  code   51-chip sequence; each element must be +1 or -1.  code[k]
+ *                is the coefficient applied to x[n-k].
+ *
+ * The history is cleared.  The full-rate matched filter then consumes 16
+ * complex samples per channel per call.
+ */
+void MF_Init(mf_state_t *state, const int8_t code[MF_TAPS]);
+
+/**
+ * @brief  Process one 16-sample block of DDC output for all four channels.
+ *
+ * @param  state   persistent matched-filter state
+ * @param  input   DDC output, 16 complex samples per channel
+ * @param  output  full-precision matched-filter output, same block size
+ *
+ * Input samples are I/Q interleaved as ddc_iq_t.  The function performs no
+ * allocation and preserves all history between calls.
+ */
+void MF_Process(
+    mf_state_t *state,
+    const ddc_iq_t input[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
+    mf_iq32_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES]
 );
 
 #ifdef __cplusplus

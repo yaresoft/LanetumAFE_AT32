@@ -14,9 +14,10 @@
  *  the FIR history and the FIR subsequently produces the 16 complex output
  *  samples.  All arithmetic is integer / fixed point.
  *
- *  The FIR uses the Cortex-M4 SMLALD instruction.  Each SMLALD performs two
- *  signed 16x16 multiplies and adds both products to a 64-bit accumulator,
- *  which matches the 64-bit accumulator required by the specification.
+ *  The custom FIR uses the Cortex-M4 SMLAD instruction.  Each SMLAD performs
+ *  two signed 16x16 multiplies and adds both products to a 32-bit
+ *  accumulator.  With 49 taps the worst-case sum still fits signed 32-bit;
+ *  see the accumulator bound in the FIR section below.
  */
 
 #include "signal.h"
@@ -100,7 +101,7 @@
  * The CIC is 2-stage, so its DC gain is R^2 = 100.  The offset-corrected ADC
  * input is bounded by +/-2048, so the CIC output is bounded by +/-204,800.
  *
- *   custom engine: shift 3 -> +/-25,600, FIR coefficient sum ~41,928,
+ *   custom engine: shift 3 -> +/-25,600, FIR coefficient sum 41,979,
  *                  output shift 19.
  *   CMSIS engine : shift 7 -> +/-1,600,  arm_fir_decimate_q15 applies
  *                  >>15 internally, so the same coefficient table gives
@@ -133,8 +134,16 @@
  * has unity gain.  The CMSIS engine uses the same table with CIC>>7 and its
  * internal >>15, which gives the same unity gain.
  *
- * The 64-bit accumulator is required in both cases: the custom worst case
- * is about 2.2e9, just above the signed 32-bit range.
+ * Accumulator width:
+ *   custom engine : 32-bit is sufficient for the 49-tap table.  The sum of
+ *                   |q[k]| is 78,191 and the CIC input to the FIR is bounded
+ *                   by +/-25,600, so the worst-case sum is
+ *                   78,191 * 25,600 = 2,001,689,600, below INT32_MAX.
+ *                   The 32-bit accumulator also removes the register-pair
+ *                   shuffling that the 64-bit SMLALD form generated.
+ *                   Recheck this bound whenever the coefficient table or
+ *                   the CIC->FIR scaling changes.
+ *   CMSIS engine  : arm_fir_decimate_q15 accumulates internally in 64 bits.
  */
 #define DDC_FIR_OUT_SHIFT       19
 #define DDC_CIC_GAIN            100
@@ -152,6 +161,17 @@ _Static_assert((DDC_OUTPUT_SAMPLES == (DDC_CIC_OUTPUT_SAMPLES / DDC_FIR_DECIM)),
 _Static_assert(((DDC_CHANNELS / DDC_CHANNELS_PER_PAIR) == 2) &&
                ((DDC_CHANNELS % DDC_CHANNELS_PER_PAIR) == 0),
                "interleaved API expects two two-channel ADC buffers");
+_Static_assert((MF_TAPS % 2) == 1, "matched-filter tap count must be odd");
+_Static_assert(MF_PAIR_COUNT == ((MF_TAPS - 1) / 2),
+               "matched-filter pair count mismatch");
+_Static_assert((MF_HISTORY_LEN % 2) == 0,
+               "matched-filter history row must be word aligned");
+_Static_assert((offsetof(mf_state_t, hist) % 4) == 0,
+               "matched-filter history must be word aligned");
+_Static_assert(MF_HISTORY_LEN >= (MF_TAPS + DDC_OUTPUT_SAMPLES + 1),
+               "matched-filter history too short");
+_Static_assert((sizeof(mf_state_t) % sizeof(uint32_t)) == 0,
+               "matched-filter state size must be a whole number of words");
 
 #if (DDC_CIC_UNROLL != 1) && (DDC_CIC_UNROLL != 2) && (DDC_CIC_UNROLL != 4)
 #error "DDC_CIC_UNROLL must be 1, 2, or 4"
@@ -243,7 +263,7 @@ static int16_t ddc_fir_coef_rev[DDC_FIR_TAPS];
  *                             C = DDC_FIR_CENTER = 24
  *
  * The reverse table is stored in reversed pair order so both halves can use
- * SMLALD on naturally ordered sample pairs.
+ * SMLAD on naturally ordered sample pairs.
  */
 static DDC_TABLE_CONST uint32_t ddc_fir_pair_fwd[DDC_FIR_PAIRS] DDC_TABLE_ATTR =
 {
@@ -288,23 +308,24 @@ static inline uint32_t ddc_ld32(const int16_t *p)
 }
 
 #if !DDC_HAVE_CMSIS_DSP
-static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
+static inline int32_t ddc_smlad(uint32_t a, uint32_t b, int32_t acc)
 {
     int32_t a0 = (int16_t)(a & 0xFFFFu);
     int32_t a1 = (int16_t)(a >> 16);
     int32_t b0 = (int16_t)(b & 0xFFFFu);
     int32_t b1 = (int16_t)(b >> 16);
+    int64_t sum = (int64_t)a0 * b0 + (int64_t)a1 * b1 + acc;
 
-    return acc + (uint64_t)((int64_t)a0 * b0 + (int64_t)a1 * b1);
+    return (int32_t)sum;
 }
 #endif
 
 #if DDC_HAVE_CMSIS_DSP
-#define DDC_SMLALD(a, b, acc) \
-    __SMLALD((uint32_t)(a), (uint32_t)(b), (uint64_t)(acc))
+#define DDC_SMLAD(a, b, acc) \
+    ((int32_t)__SMLAD((uint32_t)(a), (uint32_t)(b), (uint32_t)(acc)))
 #else
-#define DDC_SMLALD(a, b, acc) \
-    ddc_smlald((uint32_t)(a), (uint32_t)(b), (uint64_t)(acc))
+#define DDC_SMLAD(a, b, acc) \
+    ddc_smlad((uint32_t)(a), (uint32_t)(b), (int32_t)(acc))
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -474,20 +495,20 @@ static inline uint64_t ddc_smlald(uint32_t a, uint32_t b, uint64_t acc)
 /*
  * One 49-tap symmetric FIR output, single-output form.
  *
- * x[0]   .. x[39]  : forward half, 20 SMLALD pairs, q[0] .. q[39]
- * x[40]  .. x[79]  : reverse half, 20 SMLALD pairs, q[40] .. q[1]
- * x[N-1]           : centre/edge tap q[0] * x[n]
+ * x[0]  .. x[23] : forward half, 12 SMLAD pairs, q[0] .. q[23]
+ * x[24] .. x[47] : reverse half, 12 SMLAD pairs, q[24] .. q[47]
+ * x[48]          : centre/edge tap q[0] * x[n], added separately
  *
- * The forward and reverse halves are separate SMLALD streams; each SMLALD
- * covers two adjacent taps.  Every 32-bit sample load is word aligned
+ * The forward and reverse halves are separate SMLAD streams; each SMLAD
+ * covers two adjacent taps and accumulates into a signed 32-bit result.
+ * Every 32-bit sample load is word aligned
  * because the window starts at an even index and the history is aligned.
  */
 #if !DDC_FIR_ENGINE_CMSIS
 static inline __attribute__((always_inline))
-int16_t ddc_fir_quantize(uint64_t acc)
+int16_t ddc_fir_quantize(int32_t acc)
 {
-    int64_t y = ((int64_t)acc
-                 + (int64_t)(1LL << (DDC_FIR_OUT_SHIFT - 1)))
+    int32_t y = (acc + (1 << (DDC_FIR_OUT_SHIFT - 1)))
                 >> DDC_FIR_OUT_SHIFT;
 
     if (y > 32767)
@@ -504,17 +525,17 @@ int16_t ddc_fir_quantize(uint64_t acc)
 static inline __attribute__((always_inline))
 int16_t ddc_fir_output1(const int16_t *x)
 {
-    uint64_t acc = 0;
+    int32_t acc = 0;
     int k;
 
     DDC_FIR_UNROLL_PRAGMA
     for (k = 0; k < DDC_FIR_PAIRS; k++)
     {
-        acc = DDC_SMLALD(ddc_fir_pair_fwd[k], ddc_ld32(x + 2 * k), acc);
-        acc = DDC_SMLALD(ddc_fir_pair_rev[k], ddc_ld32(x + DDC_FIR_CENTER + 2 * k), acc);
+        acc = DDC_SMLAD(ddc_fir_pair_fwd[k], ddc_ld32(x + 2 * k), acc);
+        acc = DDC_SMLAD(ddc_fir_pair_rev[k], ddc_ld32(x + DDC_FIR_CENTER + 2 * k), acc);
     }
 
-    acc += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x[DDC_FIR_TAPS - 1]);
+    acc += (int32_t)ddc_fir_coef[0] * (int32_t)x[DDC_FIR_TAPS - 1];
 
     return ddc_fir_quantize(acc);
 }
@@ -529,8 +550,8 @@ static inline __attribute__((always_inline))
 void ddc_fir_output2(const int16_t *x0, const int16_t *x1,
                      int16_t *y0, int16_t *y1)
 {
-    uint64_t acc0 = 0;
-    uint64_t acc1 = 0;
+    int32_t acc0 = 0;
+    int32_t acc1 = 0;
     int k;
 
     DDC_FIR_UNROLL_PRAGMA
@@ -539,14 +560,14 @@ void ddc_fir_output2(const int16_t *x0, const int16_t *x1,
         uint32_t cf = ddc_fir_pair_fwd[k];
         uint32_t cr = ddc_fir_pair_rev[k];
 
-        acc0 = DDC_SMLALD(cf, ddc_ld32(x0 + 2 * k), acc0);
-        acc1 = DDC_SMLALD(cf, ddc_ld32(x1 + 2 * k), acc1);
-        acc0 = DDC_SMLALD(cr, ddc_ld32(x0 + DDC_FIR_CENTER + 2 * k), acc0);
-        acc1 = DDC_SMLALD(cr, ddc_ld32(x1 + DDC_FIR_CENTER + 2 * k), acc1);
+        acc0 = DDC_SMLAD(cf, ddc_ld32(x0 + 2 * k), acc0);
+        acc1 = DDC_SMLAD(cf, ddc_ld32(x1 + 2 * k), acc1);
+        acc0 = DDC_SMLAD(cr, ddc_ld32(x0 + DDC_FIR_CENTER + 2 * k), acc0);
+        acc1 = DDC_SMLAD(cr, ddc_ld32(x1 + DDC_FIR_CENTER + 2 * k), acc1);
     }
 
-    acc0 += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x0[DDC_FIR_TAPS - 1]);
-    acc1 += (uint64_t)((int64_t)ddc_fir_coef[0] * (int64_t)x1[DDC_FIR_TAPS - 1]);
+    acc0 += (int32_t)ddc_fir_coef[0] * (int32_t)x0[DDC_FIR_TAPS - 1];
+    acc1 += (int32_t)ddc_fir_coef[0] * (int32_t)x1[DDC_FIR_TAPS - 1];
 
     *y0 = ddc_fir_quantize(acc0);
     *y1 = ddc_fir_quantize(acc1);
@@ -818,6 +839,178 @@ void DDC_ProcessInterleaved(
             ddc_fir_channel(&state->channel[ch], output[ch]);
             ddc_fir_compact_channel(&state->channel[ch]);
         }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* 51-tap +/-1 BPSK matched filter                                          */
+/* ------------------------------------------------------------------------- */
+#if defined(__GNUC__)
+#define MF_UNROLL_PRAGMA _Pragma("GCC unroll 25")
+#else
+#define MF_UNROLL_PRAGMA
+#endif
+
+static inline uint32_t mf_pack_pair(int16_t lo, int16_t hi)
+{
+    return (uint32_t)(uint16_t)lo | ((uint32_t)(uint16_t)hi << 16);
+}
+
+static inline int16_t mf_normalize(int8_t v)
+{
+    return (v < 0) ? (int16_t)-1 : (int16_t)1;
+}
+
+/*
+ * Retain the newest 51 samples: hist[16..66] -> hist[0..50].
+ * The first 50 samples are copied as 25 aligned words.  Both the source and
+ * destination are word aligned because the history row has an even length
+ * and the source starts 16 samples in.
+ */
+static inline __attribute__((always_inline)) void mf_compact(int16_t *hist)
+{
+    volatile uint32_t *dst = (volatile uint32_t *)(void *)hist;
+    const uint32_t *src =
+        (const uint32_t *)(const void *)(hist + DDC_OUTPUT_SAMPLES);
+    int k;
+
+    MF_UNROLL_PRAGMA
+    for (k = 0; k < (MF_TAPS / 2); k++)
+    {
+        dst[k] = src[k];
+    }
+
+    hist[MF_TAPS - 1] = hist[MF_TAPS + DDC_OUTPUT_SAMPLES - 1];
+}
+
+static inline void mf_load_block(
+    mf_state_t *state,
+    const ddc_iq_t input[DDC_CHANNELS][DDC_OUTPUT_SAMPLES])
+{
+    int ch;
+    int j;
+
+    for (ch = 0; ch < DDC_CHANNELS; ch++)
+    {
+        int16_t *hi = state->hist[ch][0] + MF_TAPS;
+        int16_t *hq = state->hist[ch][1] + MF_TAPS;
+        const int16_t *src = (const int16_t *)(const void *)&input[ch][0];
+
+        for (j = 0; j < DDC_OUTPUT_SAMPLES; j++)
+        {
+            uint32_t iq = ddc_ld32(src + 2 * j);
+
+            hi[j] = (int16_t)(iq & 0xFFFFu);
+            hq[j] = (int16_t)(iq >> 16);
+        }
+    }
+}
+
+/*
+ * Process one component (I or Q) of one channel.  Outputs are produced in
+ * groups of four consecutive samples.  Within a group, output j and j+1
+ * share the same 25 aligned sample-pair loads; only the coefficient pair
+ * and the edge tap differ.  This keeps the sample loads at one per output
+ * pair instead of one per output.
+ */
+static void mf_process_component(int16_t *hist, const mf_state_t *state,
+                                 int32_t *out)
+{
+    const uint32_t *coef_even = state->coef_even;
+    const uint32_t *coef_odd = state->coef_odd;
+    int32_t edge_first = state->coef_first;
+    int32_t edge_last = state->coef_last;
+    int g;
+
+    for (g = 0; g < DDC_OUTPUT_SAMPLES / 4; g++)
+    {
+        int j0 = 4 * g;
+        const int16_t *p = hist + j0 + 2;
+        int32_t acc_e0 = 0;
+        int32_t acc_o0 = 0;
+        int32_t acc_e1 = 0;
+        int32_t acc_o1 = 0;
+        int t;
+
+        MF_UNROLL_PRAGMA
+        for (t = 0; t < MF_PAIR_COUNT; t++)
+        {
+            uint32_t w0 = ddc_ld32(p + 2 * t);
+            uint32_t w1 = ddc_ld32(p + 2 + 2 * t);
+            uint32_t ce = coef_even[t];
+            uint32_t co = coef_odd[t];
+
+            acc_e0 = DDC_SMLAD(ce, w0, acc_e0);
+            acc_o0 = DDC_SMLAD(co, w0, acc_o0);
+            acc_e1 = DDC_SMLAD(ce, w1, acc_e1);
+            acc_o1 = DDC_SMLAD(co, w1, acc_o1);
+        }
+
+        acc_e0 += edge_last * (int32_t)hist[j0 + 1];
+        acc_o0 += edge_first * (int32_t)hist[j0 + 52];
+        acc_e1 += edge_last * (int32_t)hist[j0 + 3];
+        acc_o1 += edge_first * (int32_t)hist[j0 + 54];
+
+        out[2 * j0 + 0] = acc_e0;
+        out[2 * j0 + 2] = acc_o0;
+        out[2 * j0 + 4] = acc_e1;
+        out[2 * j0 + 6] = acc_o1;
+    }
+}
+
+void MF_Init(mf_state_t *state, const int8_t code[MF_TAPS])
+{
+    volatile uint32_t *p;
+    size_t n;
+    int t;
+
+    if (state == NULL || code == NULL)
+    {
+        return;
+    }
+
+    p = (volatile uint32_t *)(void *)state;
+    for (n = 0; n < (sizeof(*state) / sizeof(uint32_t)); n++)
+    {
+        p[n] = 0;
+    }
+
+    for (t = 0; t < MF_PAIR_COUNT; t++)
+    {
+        int16_t c49 = mf_normalize(code[49 - 2 * t]);
+        int16_t c48 = mf_normalize(code[48 - 2 * t]);
+        int16_t c50 = mf_normalize(code[50 - 2 * t]);
+
+        state->coef_even[t] = mf_pack_pair(c49, c48);
+        state->coef_odd[t] = mf_pack_pair(c50, c49);
+    }
+
+    state->coef_first = mf_normalize(code[0]);
+    state->coef_last = mf_normalize(code[MF_TAPS - 1]);
+}
+
+void MF_Process(
+    mf_state_t *state,
+    const ddc_iq_t input[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
+    mf_iq32_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES])
+{
+    int ch;
+
+    if (state == NULL || input == NULL || output == NULL)
+    {
+        return;
+    }
+
+    mf_load_block(state, input);
+
+    for (ch = 0; ch < DDC_CHANNELS; ch++)
+    {
+        mf_process_component(state->hist[ch][0], state,
+                             &output[ch][0].i);
+        mf_process_component(state->hist[ch][1], state,
+                             &output[ch][0].q);
+        mf_compact(state->hist[ch][0]);
+        mf_compact(state->hist[ch][1]);
     }
 }
 
