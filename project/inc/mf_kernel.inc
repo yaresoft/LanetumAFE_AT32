@@ -3,16 +3,19 @@
  *
  * This file is assembled as part of signal.c:
  *
- *     __asm__(".equ MF_CODE_LO, ...\n"
- *             ".equ MF_CODE_HI, ...\n"
+ *     __asm__(".equ MF_CODE_W0, ...\n"
+ *             ".equ MF_CODE_W1, ...\n"
+ *             ".equ MF_CODE_W2, ...\n"
+ *             ".equ MF_CODE_W3, ...\n"
  *             ".equ MF_ASM_TAPS, ...\n"
  *             ".equ MF_ASM_HISTORY_LEN, ...\n"
  *             ".include \"mf_kernel.inc\"\n");
  *
  * It must not be compiled as a standalone translation unit.
  *
- * MF_CODE_LO holds chips 0..63 and MF_CODE_HI holds chips 64..101.  A single
- * coefficient register is enough for all four +/-1 pairs:
+ * MF_CODE_W0..W3 hold the 102 code chips as four 32-bit words, because the
+ * assembler evaluates expressions as 32-bit values on some toolchains.
+ * A single coefficient register is enough for all four +/-1 pairs:
  *
  *     r2 = (low +1, high -1) = 0xFFFF0001
  *
@@ -43,10 +46,14 @@
 
 /* Extract one code bit into an assembler symbol. */
 .macro MF_BITVAL out, idx
-    .if (\idx) >= 64
-        .set \out, (MF_CODE_HI >> ((\idx) - 64)) & 1
+    .if (\idx) >= 96
+        .set \out, (MF_CODE_W3 >> ((\idx) - 96)) & 1
+    .elseif (\idx) >= 64
+        .set \out, (MF_CODE_W2 >> ((\idx) - 64)) & 1
+    .elseif (\idx) >= 32
+        .set \out, (MF_CODE_W1 >> ((\idx) - 32)) & 1
     .else
-        .set \out, (MF_CODE_LO >> (\idx)) & 1
+        .set \out, (MF_CODE_W0 >> (\idx)) & 1
     .endif
 .endm
 

@@ -853,8 +853,10 @@ void DDC_ProcessInterleaved(
 #define MF_ASM_STR(x)   MF_ASM_STR_(x)
 
 __asm__(
-    ".equ MF_CODE_LO, " MF_ASM_STR(MF_BPSK_CODE_BITS_LO) "\n"
-    ".equ MF_CODE_HI, " MF_ASM_STR(MF_BPSK_CODE_BITS_HI) "\n"
+    ".equ MF_CODE_W0, " MF_ASM_STR(MF_BPSK_CODE_BITS_W0) "\n"
+    ".equ MF_CODE_W1, " MF_ASM_STR(MF_BPSK_CODE_BITS_W1) "\n"
+    ".equ MF_CODE_W2, " MF_ASM_STR(MF_BPSK_CODE_BITS_W2) "\n"
+    ".equ MF_CODE_W3, " MF_ASM_STR(MF_BPSK_CODE_BITS_W3) "\n"
     ".equ MF_ASM_TAPS, " MF_ASM_STR(MF_TAPS) "\n"
     ".equ MF_ASM_HISTORY_LEN, " MF_ASM_STR(MF_HISTORY_LEN) "\n"
     ".include \"mf_kernel.inc\"\n"
