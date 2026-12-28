@@ -162,15 +162,18 @@ _Static_assert((DDC_OUTPUT_SAMPLES == (DDC_CIC_OUTPUT_SAMPLES / DDC_FIR_DECIM)),
 _Static_assert(((DDC_CHANNELS / DDC_CHANNELS_PER_PAIR) == 2) &&
                ((DDC_CHANNELS % DDC_CHANNELS_PER_PAIR) == 0),
                "interleaved API expects two two-channel ADC buffers");
-_Static_assert((MF_TAPS % 2) == 1, "matched-filter tap count must be odd");
-_Static_assert(MF_TAPS == 51,
-               "matched-filter kernel is specialized for 51 taps");
-_Static_assert((((uint64_t)(MF_BPSK_CODE_BITS)) >> MF_TAPS) == 0,
-               "matched-filter code has bits above the 51 chips");
+_Static_assert((MF_TAPS % 2) == 0,
+               "matched-filter kernel is specialized for an even tap count");
+_Static_assert(MF_TAPS == 102,
+               "matched-filter kernel is specialized for 102 taps");
+_Static_assert((((uint64_t)(MF_BPSK_CODE_BITS_HI)) >> (MF_TAPS - 64)) == 0,
+               "matched-filter code has bits above the 102 chips");
 _Static_assert((MF_HISTORY_LEN % 2) == 0,
                "matched-filter history row must be word aligned");
 _Static_assert((offsetof(mf_state_t, hist) % 4) == 0,
                "matched-filter history must be word aligned");
+_Static_assert((offsetof(mf_state_t, offset) % 4) == 0,
+               "matched-filter offset must be word aligned");
 _Static_assert(MF_HISTORY_LEN >= (MF_TAPS + DDC_OUTPUT_SAMPLES + 1),
                "matched-filter history too short");
 _Static_assert((sizeof(mf_state_t) % sizeof(uint32_t)) == 0,
@@ -835,78 +838,75 @@ void DDC_ProcessInterleaved(
 }
 
 /* ------------------------------------------------------------------------- */
-/* 51-tap +/-1 BPSK matched filter                                          */
+/* 102-tap +/-1 BPSK matched filter                                          */
 /* ------------------------------------------------------------------------- */
-#if defined(__GNUC__)
-#define MF_UNROLL_PRAGMA _Pragma("GCC unroll 25")
-#else
-#define MF_UNROLL_PRAGMA
+/*
+ * The convolution kernel is written in assembly (mf_kernel.inc) so that the
+ * +/-1 coefficients, the load reuse between consecutive output samples and
+ * the dual-issue-friendly accumulation order are all explicit.  The code
+ * bits are passed to the assembler as absolute symbols; the kernel's final
+ * instruction selection is done by GNU as from those symbols, so changing
+ * mf_code.h does not require editing the kernel.
+ */
+#if defined(__arm__)
+#define MF_ASM_STR_(x)  #x
+#define MF_ASM_STR(x)   MF_ASM_STR_(x)
+
+__asm__(
+    ".equ MF_CODE_LO, " MF_ASM_STR(MF_BPSK_CODE_BITS_LO) "\n"
+    ".equ MF_CODE_HI, " MF_ASM_STR(MF_BPSK_CODE_BITS_HI) "\n"
+    ".equ MF_ASM_TAPS, " MF_ASM_STR(MF_TAPS) "\n"
+    ".equ MF_ASM_HISTORY_LEN, " MF_ASM_STR(MF_HISTORY_LEN) "\n"
+    ".include \"mf_kernel.inc\"\n"
+);
+
+extern void mf_process_component_asm(const int16_t *hist, int32_t *out);
+extern void mf_load_block_asm(
+    mf_state_t *state,
+    const ddc_iq_t input[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
+    uint32_t offset);
+extern void mf_fold_asm(int16_t *hist_base, uint32_t offset);
 #endif
 
 /*
- * Compile-time coefficient expansion.  MF_BPSK_CODE_BITS comes from
- * mf_code.h: bit k = 1 means code[k] = -1, bit k = 0 means +1.  These
- * expressions are constant-folded, so the SMLAD coefficient operands are
- * constants instead of coefficient-table loads.
+ * Fold the linear history: hist[offset .. offset+101] -> hist[0 .. 101].
+ * Both source and destination are word aligned because the offset is a
+ * multiple of 16 samples and the history row has an even length.  This is
+ * only called once per MF_BLOCKS calls.  On the Cortex-M4 the copy is done
+ * with 8-word LDM/STM chunks in mf_kernel.inc.
  */
-#define MF_BIT(k)       ((((uint64_t)(MF_BPSK_CODE_BITS)) >> (k)) & 1u)
-#define MF_SIGN(k)      (MF_BIT(k) ? (int16_t)-1 : (int16_t)1)
-#define MF_PACK_PAIR(ka, kb)                                  \
-    ((uint32_t)(uint16_t)MF_SIGN(ka) |                        \
-     ((uint32_t)(uint16_t)MF_SIGN(kb) << 16))
-#define MF_COEF_EVEN(t) MF_PACK_PAIR(49 - 2 * (t), 48 - 2 * (t))
-#define MF_COEF_ODD(t)  MF_PACK_PAIR(50 - 2 * (t), 49 - 2 * (t))
-
-/*
- * One coefficient-pair step for two adjacent even/odd output pairs.
- * Each step consumes two 32-bit sample-pair loads and performs four SMLADs.
- */
-#define MF_STEP(t)                                            \
-    do                                                        \
-    {                                                         \
-        uint32_t mf_w0_ = ddc_ld32(p + 2 * (t));              \
-        uint32_t mf_w1_ = ddc_ld32(p + 2 + 2 * (t));          \
-        uint32_t mf_ce_ = MF_COEF_EVEN(t);                    \
-        uint32_t mf_co_ = MF_COEF_ODD(t);                     \
-        acc_e0 = DDC_SMLAD(mf_ce_, mf_w0_, acc_e0);           \
-        acc_o0 = DDC_SMLAD(mf_co_, mf_w0_, acc_o0);           \
-        acc_e1 = DDC_SMLAD(mf_ce_, mf_w1_, acc_e1);           \
-        acc_o1 = DDC_SMLAD(mf_co_, mf_w1_, acc_o1);           \
-    } while (0)
-
-/*
- * Retain the newest 51 samples: hist[16..66] -> hist[0..50].
- * The first 50 samples are copied as 25 aligned words.  Both the source and
- * destination are word aligned because the history row has an even length
- * and the source starts 16 samples in.
- */
-static inline __attribute__((always_inline)) void mf_compact(int16_t *hist)
+static inline void mf_fold(int16_t *hist_base, uint32_t offset)
 {
-    volatile uint32_t *dst = (volatile uint32_t *)(void *)hist;
+#if defined(__arm__)
+    mf_fold_asm(hist_base, offset);
+#else
+    uint32_t *dst = (uint32_t *)(void *)hist_base;
     const uint32_t *src =
-        (const uint32_t *)(const void *)(hist + DDC_OUTPUT_SAMPLES);
+        (const uint32_t *)(const void *)(hist_base + offset);
     int k;
 
-    MF_UNROLL_PRAGMA
     for (k = 0; k < (MF_TAPS / 2); k++)
     {
         dst[k] = src[k];
     }
-
-    hist[MF_TAPS - 1] = hist[MF_TAPS + DDC_OUTPUT_SAMPLES - 1];
+#endif
 }
 
 static inline void mf_load_block(
     mf_state_t *state,
     const ddc_iq_t input[DDC_CHANNELS][DDC_OUTPUT_SAMPLES])
 {
+#if defined(__arm__)
+    mf_load_block_asm(state, input, state->offset);
+#else
     int ch;
     int j;
 
     for (ch = 0; ch < DDC_CHANNELS; ch++)
     {
-        int16_t *hi = state->hist[ch][0] + MF_TAPS;
-        int16_t *hq = state->hist[ch][1] + MF_TAPS;
+        uint32_t off = state->offset + MF_TAPS;
+        int16_t *hi = state->hist[ch][0] + off;
+        int16_t *hq = state->hist[ch][1] + off;
         const int16_t *src = (const int16_t *)(const void *)&input[ch][0];
 
         for (j = 0; j < DDC_OUTPUT_SAMPLES; j++)
@@ -917,66 +917,50 @@ static inline void mf_load_block(
             hq[j] = (int16_t)(iq >> 16);
         }
     }
+#endif
 }
 
 /*
- * Process one component (I or Q) of one channel.  Outputs are produced in
- * groups of four consecutive samples.  Within a group, output j and j+1
- * share the same 25 aligned sample-pair loads; only the coefficient pair
- * and the edge tap differ.  Coefficients are compile-time constants, so
- * there are no coefficient-table loads in the inner loop.
+ * Process one component (I or Q) of one channel: 16 outputs for 102 taps.
+ * The Cortex-M4 implementation is the unrolled SMLAD kernel in
+ * mf_kernel.inc.  A scalar C version is kept for host-side builds/tests.
  */
 static void mf_process_component(int16_t *hist, int32_t *out)
 {
-    int32_t edge_first = MF_SIGN(0);
-    int32_t edge_last = MF_SIGN(MF_TAPS - 1);
-    int g;
+#if defined(__arm__)
+    mf_process_component_asm(hist, out);
+#else
+    int j;
 
-    for (g = 0; g < DDC_OUTPUT_SAMPLES / 4; g++)
+    for (j = 0; j < DDC_OUTPUT_SAMPLES; j++)
     {
-        int j0 = 4 * g;
-        const int16_t *p = hist + j0 + 2;
-        int32_t acc_e0 = 0;
-        int32_t acc_o0 = 0;
-        int32_t acc_e1 = 0;
-        int32_t acc_o1 = 0;
+        int32_t sum = 0;
+        int k;
 
-        MF_STEP(0);
-        MF_STEP(1);
-        MF_STEP(2);
-        MF_STEP(3);
-        MF_STEP(4);
-        MF_STEP(5);
-        MF_STEP(6);
-        MF_STEP(7);
-        MF_STEP(8);
-        MF_STEP(9);
-        MF_STEP(10);
-        MF_STEP(11);
-        MF_STEP(12);
-        MF_STEP(13);
-        MF_STEP(14);
-        MF_STEP(15);
-        MF_STEP(16);
-        MF_STEP(17);
-        MF_STEP(18);
-        MF_STEP(19);
-        MF_STEP(20);
-        MF_STEP(21);
-        MF_STEP(22);
-        MF_STEP(23);
-        MF_STEP(24);
+        for (k = 0; k < MF_TAPS; k++)
+        {
+            uint64_t bits;
+            unsigned shift;
+            int32_t sign;
 
-        acc_e0 += edge_last * (int32_t)hist[j0 + 1];
-        acc_o0 += edge_first * (int32_t)hist[j0 + 52];
-        acc_e1 += edge_last * (int32_t)hist[j0 + 3];
-        acc_o1 += edge_first * (int32_t)hist[j0 + 54];
+            if (k < 64)
+            {
+                bits = (uint64_t)MF_BPSK_CODE_BITS_LO;
+                shift = (unsigned)k;
+            }
+            else
+            {
+                bits = (uint64_t)MF_BPSK_CODE_BITS_HI;
+                shift = (unsigned)(k - 64);
+            }
 
-        out[2 * j0 + 0] = acc_e0;
-        out[2 * j0 + 2] = acc_o0;
-        out[2 * j0 + 4] = acc_e1;
-        out[2 * j0 + 6] = acc_o1;
+            sign = ((bits >> shift) & 1u) ? -1 : 1;
+            sum += sign * (int32_t)hist[j + MF_TAPS - k];
+        }
+
+        out[2 * j] = sum;
     }
+#endif
 }
 
 void MF_Init(mf_state_t *state)
@@ -1002,21 +986,37 @@ void MF_Process(
     mf_iq32_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES])
 {
     int ch;
+    uint32_t offset;
 
     if (state == NULL || input == NULL || output == NULL)
     {
         return;
     }
 
+    offset = state->offset;
+    if (offset > (uint32_t)(MF_HISTORY_LEN -
+                            (MF_TAPS + DDC_OUTPUT_SAMPLES)))
+    {
+        for (ch = 0; ch < DDC_CHANNELS; ch++)
+        {
+            mf_fold(state->hist[ch][0], offset);
+            mf_fold(state->hist[ch][1], offset);
+        }
+        offset = 0;
+        state->offset = 0;
+    }
+
     mf_load_block(state, input);
 
     for (ch = 0; ch < DDC_CHANNELS; ch++)
     {
-        mf_process_component(state->hist[ch][0], &output[ch][0].i);
-        mf_process_component(state->hist[ch][1], &output[ch][0].q);
-        mf_compact(state->hist[ch][0]);
-        mf_compact(state->hist[ch][1]);
+        mf_process_component(state->hist[ch][0] + offset,
+                             &output[ch][0].i);
+        mf_process_component(state->hist[ch][1] + offset,
+                             &output[ch][0].q);
     }
+
+    state->offset = offset + DDC_OUTPUT_SAMPLES;
 }
 
 /* ------------------------------------------------------------------------- */

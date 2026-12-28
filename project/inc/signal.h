@@ -226,21 +226,25 @@ extern "C" {
 #endif
 
 /* ------------------------------------------------------------------------- */
-/* 51-tap +/-1 BPSK matched filter                                          */
+/* 102-tap +/-1 BPSK matched filter                                         */
 /* ------------------------------------------------------------------------- */
 /*
  * The matched filter runs at the DDC output rate (62.5 kSPS per channel) and
  * produces a full-rate output for every complex DDC sample.  It is a real
  * FIR applied independently to I and Q:
  *
- *     y[n] = sum(k = 0 .. 50) code[k] * x[n - k],   code[k] = +/-1
+ *     y[n] = sum(k = 0 .. 101) code[k] * x[n - k],  code[k] = +/-1
  *
  * Each 16-sample DDC block therefore produces 16 complex matched-filter
- * outputs per channel.  The history keeps the previous 51 samples plus the
- * 16 new samples; one extra entry makes every row word aligned.
+ * outputs per channel.  The history is a linear buffer that is advanced by
+ * 16 samples per call.  It holds MF_BLOCKS consecutive windows so the old
+ * "shift the whole history down" step is needed only once every MF_BLOCKS
+ * calls.  Two pad entries make every row word aligned.
  */
-#define MF_TAPS                 51
-#define MF_HISTORY_LEN          68      /* 51 old + 16 new + 1 pad */
+#define MF_TAPS                 102
+/* Reduce MF_BLOCKS if RAM is tight; it only changes the fold frequency. */
+#define MF_BLOCKS               32      /* windows stored before folding */
+#define MF_HISTORY_LEN          (MF_TAPS + DDC_OUTPUT_SAMPLES * MF_BLOCKS + 2)
 
 /* ------------------------------------------------------------------------- */
 /* Data types                                                                */
@@ -252,8 +256,8 @@ typedef struct
 } ddc_iq_t;
 
 /*
- * Full precision matched-filter output.  A 51-tap +/-1 correlation of signed
- * 16-bit inputs needs at most 51 * 32768, which fits comfortably in int32.
+ * Full precision matched-filter output.  A 102-tap +/-1 correlation of signed
+ * 16-bit inputs needs at most 102 * 32768, which fits comfortably in int32.
  */
 typedef struct
 {
@@ -263,8 +267,11 @@ typedef struct
 
 typedef struct
 {
-    /* History: [channel][I/Q][51 previous + 16 current + 1 pad]. */
+    /* History: [channel][I/Q][102 previous + MF_BLOCKS*16 new + 2 pad]. */
     int16_t hist[DDC_CHANNELS][2][MF_HISTORY_LEN];
+
+    /* Sample offset of the current 102+16 window; multiple of 16. */
+    uint32_t offset;
 } mf_state_t;
 
 typedef struct
@@ -399,9 +406,9 @@ void DDC_ProcessInterleavedBench(
  *
  * @param  state  matched-filter state, zeroed by this call
  *
- * The 51-chip +/-1 code is compiled in from mf_code.h (MF_BPSK_CODE_BITS).
- * The full-rate matched filter then consumes 16 complex samples per channel
- * per call.
+ * The 102-chip +/-1 code is compiled in from mf_code.h
+ * (MF_BPSK_CODE_BITS_LO / MF_BPSK_CODE_BITS_HI).  The full-rate matched
+ * filter then consumes 16 complex samples per channel per call.
  */
 void MF_Init(mf_state_t *state);
 
