@@ -174,6 +174,16 @@ _Static_assert((offsetof(mf_state_t, hist) % 4) == 0,
                "matched-filter history must be word aligned");
 _Static_assert((offsetof(mf_state_t, offset) % 4) == 0,
                "matched-filter offset must be word aligned");
+_Static_assert((MF_Z_RING & (MF_Z_RING - 1)) == 0,
+               "matched-filter z ring must be a power of two");
+_Static_assert((MF_Z_RING % DDC_OUTPUT_SAMPLES) == 0,
+               "matched-filter z ring must hold whole blocks");
+_Static_assert(MF_Z_MIRROR >= DDC_OUTPUT_SAMPLES,
+               "matched-filter z mirror is too short");
+_Static_assert(MF_Z_RING >= (51 + DDC_OUTPUT_SAMPLES),
+               "matched-filter z ring is too short");
+_Static_assert((offsetof(mf_state_t, zhist) % 4) == 0,
+               "matched-filter z history must be word aligned");
 _Static_assert(MF_HISTORY_LEN >= (MF_TAPS + DDC_OUTPUT_SAMPLES + 1),
                "matched-filter history too short");
 _Static_assert((sizeof(mf_state_t) % sizeof(uint32_t)) == 0,
@@ -841,12 +851,18 @@ void DDC_ProcessInterleaved(
 /* 102-tap +/-1 BPSK matched filter                                          */
 /* ------------------------------------------------------------------------- */
 /*
- * The convolution kernel is written in assembly (mf_kernel.inc) so that the
- * +/-1 coefficients, the load reuse between consecutive output samples and
- * the dual-issue-friendly accumulation order are all explicit.  The code
- * bits are passed to the assembler as absolute symbols; the kernel's final
- * instruction selection is done by GNU as from those symbols, so changing
- * mf_code.h does not require editing the kernel.
+ * Two implementations are selected at compile time from mf_code.h:
+ *
+ *   - If the 102-chip code is two repetitions of the same 51-chip sequence,
+ *     MF_CODE_IS_REPEATED_51 is true and MF_Process() uses the much cheaper
+ *     51-tap kernel plus a 51-sample delay (y[n] = z[n] + z[n-51]).
+ *   - Otherwise the generic 102-tap kernel in mf_kernel.inc processes all
+ *     taps.  It is written in assembly so that the +/-1 coefficients, the
+ *     load reuse between consecutive output samples and the accumulation
+ *     order are explicit.  The code bits are passed to the assembler, which
+ *     selects the final SMLAD/SMLSD instruction form from those bits.
+ *
+ * Changing mf_code.h does not require editing either kernel.
  */
 #if defined(__arm__)
 #define MF_ASM_STR_(x)  #x
@@ -868,6 +884,10 @@ extern void mf_load_block_asm(
     const ddc_iq_t input[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
     uint32_t offset);
 extern void mf_fold_asm(int16_t *hist_base, uint32_t offset);
+extern void mf_copy51_asm(int16_t *dst, const int16_t *src);
+extern void mf_mirror_asm(int32_t *src, int32_t *dst);
+extern void mf_combine_asm(const int32_t *znew, int32_t *out,
+                           const int32_t *zold);
 #endif
 
 /*
@@ -922,6 +942,7 @@ static inline void mf_load_block(
 #endif
 }
 
+#if !MF_CODE_IS_REPEATED_51
 /*
  * Process one component (I or Q) of one channel: 16 outputs for 102 taps.
  * The Cortex-M4 implementation is the unrolled SMLAD kernel in
@@ -964,6 +985,94 @@ static void mf_process_component(int16_t *hist, int32_t *out)
     }
 #endif
 }
+#endif /* !MF_CODE_IS_REPEATED_51 */
+
+#if MF_CODE_IS_REPEATED_51
+/*
+ * Fast path for the common case where the 102-chip sequence is two
+ * repetitions of the same 51-chip sequence:
+ *
+ *     y[n] = sum(k=0..101) c[k] x[n-k] = z[n] + z[n-51]
+ *
+ * where z is the same sequence applied as a 51-tap filter.  This halves the
+ * number of MAC operations.  The 51-tap kernel below is the original
+ * compile-time-coefficient kernel, writing 16 contiguous z values.
+ */
+#define MF51_BIT(k)       ((((uint64_t)(MF_BPSK_CODE_BITS_LO)) >> (k)) & 1u)
+#define MF51_SIGN(k)      (MF51_BIT(k) ? (int16_t)-1 : (int16_t)1)
+#define MF51_PACK_PAIR(ka, kb)                                \
+    ((uint32_t)(uint16_t)MF51_SIGN(ka) |                      \
+     ((uint32_t)(uint16_t)MF51_SIGN(kb) << 16))
+#define MF51_COEF_EVEN(t) MF51_PACK_PAIR(49 - 2 * (t), 48 - 2 * (t))
+#define MF51_COEF_ODD(t)  MF51_PACK_PAIR(50 - 2 * (t), 49 - 2 * (t))
+
+#define MF51_STEP(t)                                          \
+    do                                                        \
+    {                                                         \
+        uint32_t mf51_w0_ = ddc_ld32(p + 2 * (t));            \
+        uint32_t mf51_w1_ = ddc_ld32(p + 2 + 2 * (t));        \
+        uint32_t mf51_ce_ = MF51_COEF_EVEN(t);                \
+        uint32_t mf51_co_ = MF51_COEF_ODD(t);                 \
+        acc_e0 = DDC_SMLAD(mf51_ce_, mf51_w0_, acc_e0);       \
+        acc_o0 = DDC_SMLAD(mf51_co_, mf51_w0_, acc_o0);       \
+        acc_e1 = DDC_SMLAD(mf51_ce_, mf51_w1_, acc_e1);       \
+        acc_o1 = DDC_SMLAD(mf51_co_, mf51_w1_, acc_o1);       \
+    } while (0)
+
+static __attribute__((noinline)) void mf_process_component_51(
+    const int16_t *hist, int32_t *out)
+{
+    int32_t edge_first = MF51_SIGN(0);
+    int32_t edge_last = MF51_SIGN(50);
+    int g;
+
+    for (g = 0; g < DDC_OUTPUT_SAMPLES / 4; g++)
+    {
+        int j0 = 4 * g;
+        const int16_t *p = hist + j0 + 2;
+        int32_t acc_e0 = 0;
+        int32_t acc_o0 = 0;
+        int32_t acc_e1 = 0;
+        int32_t acc_o1 = 0;
+
+        MF51_STEP(0);
+        MF51_STEP(1);
+        MF51_STEP(2);
+        MF51_STEP(3);
+        MF51_STEP(4);
+        MF51_STEP(5);
+        MF51_STEP(6);
+        MF51_STEP(7);
+        MF51_STEP(8);
+        MF51_STEP(9);
+        MF51_STEP(10);
+        MF51_STEP(11);
+        MF51_STEP(12);
+        MF51_STEP(13);
+        MF51_STEP(14);
+        MF51_STEP(15);
+        MF51_STEP(16);
+        MF51_STEP(17);
+        MF51_STEP(18);
+        MF51_STEP(19);
+        MF51_STEP(20);
+        MF51_STEP(21);
+        MF51_STEP(22);
+        MF51_STEP(23);
+        MF51_STEP(24);
+
+        acc_e0 += edge_last * (int32_t)hist[j0 + 1];
+        acc_o0 += edge_first * (int32_t)hist[j0 + 52];
+        acc_e1 += edge_last * (int32_t)hist[j0 + 3];
+        acc_o1 += edge_first * (int32_t)hist[j0 + 54];
+
+        out[j0 + 0] = acc_e0;
+        out[j0 + 1] = acc_o0;
+        out[j0 + 2] = acc_e1;
+        out[j0 + 3] = acc_o1;
+    }
+}
+#endif /* MF_CODE_IS_REPEATED_51 */
 
 void MF_Init(mf_state_t *state)
 {
@@ -1010,6 +1119,75 @@ void MF_Process(
 
     mf_load_block(state, input);
 
+#if MF_CODE_IS_REPEATED_51
+    /*
+     * The first 51 taps are the code; the next 51 are identical, so the
+     * 102-tap result is the 51-tap result plus itself delayed by 51 samples.
+     * The 51-tap window starts 51 samples before the new block, which is not
+     * word aligned in the 102-tap history; copy it to an aligned stack buffer
+     * so the 51-tap kernel keeps its aligned word loads.
+     */
+    {
+        int16_t mf51_tmp[MF_TAPS / 2 + DDC_OUTPUT_SAMPLES]
+            __attribute__((aligned(4)));
+        uint32_t zpos = state->z_pos;
+        const uint32_t zold_step = MF_Z_RING - (MF_TAPS / 2);
+
+        for (ch = 0; ch < DDC_CHANNELS; ch++)
+        {
+            int comp;
+
+            for (comp = 0; comp < 2; comp++)
+            {
+                int32_t *zr = state->zhist[ch][comp];
+                int32_t *znew = zr + zpos;
+                const int16_t *src = state->hist[ch][comp] + offset
+                                     + (MF_TAPS / 2);
+                int32_t *outp = (comp == 0)
+                                    ? &output[ch][0].i
+                                    : &output[ch][0].q;
+                const int32_t *zold = zr
+                    + ((zpos + zold_step) & (MF_Z_RING - 1u));
+
+#if defined(__arm__)
+                mf_copy51_asm(mf51_tmp, src);
+#else
+                memcpy(mf51_tmp, src, sizeof(mf51_tmp));
+#endif
+                mf_process_component_51(mf51_tmp, znew);
+
+                if (zpos == 0)
+                {
+#if defined(__arm__)
+                    mf_mirror_asm(znew, zr + MF_Z_RING);
+#else
+                    int j;
+
+                    for (j = 0; j < DDC_OUTPUT_SAMPLES; j++)
+                    {
+                        zr[MF_Z_RING + j] = znew[j];
+                    }
+#endif
+                }
+
+#if defined(__arm__)
+                mf_combine_asm(znew, outp, zold);
+#else
+                {
+                    int j;
+
+                    for (j = 0; j < DDC_OUTPUT_SAMPLES; j++)
+                    {
+                        outp[2 * j] = znew[j] + zold[j];
+                    }
+                }
+#endif
+            }
+        }
+
+        state->z_pos = (zpos + DDC_OUTPUT_SAMPLES) & (MF_Z_RING - 1u);
+    }
+#else
     for (ch = 0; ch < DDC_CHANNELS; ch++)
     {
         mf_process_component(state->hist[ch][0] + offset,
@@ -1017,6 +1195,7 @@ void MF_Process(
         mf_process_component(state->hist[ch][1] + offset,
                              &output[ch][0].q);
     }
+#endif
 
     state->offset = offset + DDC_OUTPUT_SAMPLES;
 }

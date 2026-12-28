@@ -30,15 +30,17 @@
  *
  * One 32-bit word contains two adjacent history samples.  Six outputs are
  * processed per group (three even/odd output pairs) using five word registers;
- * the last four outputs use two pairs and seven word registers.  The loads are
- * issued as consecutive LDRs: the first costs two cycles, the following ones
- * one cycle each, which is the same internal pipelining as LDMIA but does not
- * need a pointer register.
+ * the last four outputs use two pairs and seven word registers.  Each load is
+ * one LDMIA that refills three or six consecutive word registers.
  *
  * The history is a linear buffer that advances by 16 samples per call.  It is
  * folded (the newest 102 samples copied back to the start) only when the
  * linear buffer is exhausted, not after every block, so the per-call
  * compaction cost of the old implementation disappears.
+ *
+ * The kernel stays in flash.  The project's placement A/B tests found SRAM
+ * execution slower on this board because instruction fetch then shares the
+ * bus with the ADC/SPI DMA traffic; flash code uses the I-bus/ART instead.
  */
 
 .syntax unified
@@ -117,42 +119,35 @@
  * P(t): D and E survive, A/B/C are loaded with W(t+2..t+4).
  * Q(t): B and C survive, A/D/E are loaded with W(t+2..t+4).
  */
-.macro MF_P6 t, wo
-    ldr     r9,  [r1, #(\wo + 4 * ((\t) + 2))]
-    ldr     r10, [r1, #(\wo + 4 * ((\t) + 3))]
-    ldr     r11, [r1, #(\wo + 4 * ((\t) + 4))]
+.macro MF_P6 t
+    ldmia   r1!, {r9, r10, r11}
     MF_STEP6 (\t),     r12, lr, r9
     MF_STEP6 ((\t) + 1), lr,  r9,  r10
     MF_STEP6 ((\t) + 2), r9,  r10, r11
 .endm
 
-.macro MF_Q6 t, wo
-    ldr     r9,  [r1, #(\wo + 4 * ((\t) + 2))]
-    ldr     r12, [r1, #(\wo + 4 * ((\t) + 3))]
-    ldr     lr,  [r1, #(\wo + 4 * ((\t) + 4))]
+.macro MF_Q6 t
+    ldmia   r1!, {r9, r12, lr}
     MF_STEP6 (\t),     r10, r11, r9
     MF_STEP6 ((\t) + 1), r11, r9,  r12
     MF_STEP6 ((\t) + 2), r9,  r12, lr
 .endm
 
 /*
- * Complete six-output group.  wo is the byte offset of W0 from the history
- * base, so the leading tap hist[j0+1] is at wo-2.  so is the byte offset of
- * output j0 from the output base.
+ * Complete six-output group.  On entry r1 points at W0 of the group, so the
+ * leading tap hist[j0+1] is at r1-2.  r1 is advanced past W52 on exit.
+ * so is the byte offset of output j0 from the output base.
  */
-.macro MF_GROUP6 wo, so
-    /* W0..W4 -> A,B,C,D,E */
-    ldr     r9,  [r1, #(\wo + 0)]
-    ldr     r10, [r1, #(\wo + 4)]
-    ldr     r11, [r1, #(\wo + 8)]
-    ldr     r12, [r1, #(\wo + 12)]
-    ldr     lr,  [r1, #(\wo + 16)]
-
+.macro MF_GROUP6 so
     /* Leading tap for the three even outputs. */
-    ldrsh   r3,  [r1, #(\wo - 2)]
+    ldrsh   r3,  [r1, #-2]
     .if mf_edge == 1
         negs    r3, r3
     .endif
+
+    /* W0..W4 -> A,B,C,D,E */
+    ldmia   r1!, {r9, r10, r11, r12, lr}
+
     asrs    r5,  r9, #16
     .if mf_edge == 1
         negs    r5, r5
@@ -169,17 +164,15 @@
     .set mf_k, 0
     .rept 15
         .if (mf_k & 1)
-            MF_Q6 (3 + 3 * mf_k), \wo
+            MF_Q6 (3 + 3 * mf_k)
         .else
-            MF_P6 (3 + 3 * mf_k), \wo
+            MF_P6 (3 + 3 * mf_k)
         .endif
         .set mf_k, mf_k + 1
     .endr
 
     /* Last block t = 48, 49, 50.  It is a Q block by construction. */
-    ldr     r9,  [r1, #(\wo + 4 * 50)]
-    ldr     r12, [r1, #(\wo + 4 * 51)]
-    ldr     lr,  [r1, #(\wo + 4 * 52)]
+    ldmia   r1!, {r9, r12, lr}
 
     MF_STEP6 48, r10, r11, r9
     MF_STEP6 49, r11, r9,  r12
@@ -238,13 +231,8 @@
  * P(t): L survives, F..K are loaded with W(t+1..t+6).
  * Q(t): K survives, F..J and L are loaded with W(t+1..t+6).
  */
-.macro MF_P4 t, wo
-    ldr     r7,  [r1, #(\wo + 4 * ((\t) + 1))]
-    ldr     r8,  [r1, #(\wo + 4 * ((\t) + 2))]
-    ldr     r9,  [r1, #(\wo + 4 * ((\t) + 3))]
-    ldr     r10, [r1, #(\wo + 4 * ((\t) + 4))]
-    ldr     r11, [r1, #(\wo + 4 * ((\t) + 5))]
-    ldr     r12, [r1, #(\wo + 4 * ((\t) + 6))]
+.macro MF_P4 t
+    ldmia   r1!, {r7, r8, r9, r10, r11, r12}
     MF_STEP4 (\t),     lr,  r7
     MF_STEP4 ((\t) + 1), r7,  r8
     MF_STEP4 ((\t) + 2), r8,  r9
@@ -253,13 +241,8 @@
     MF_STEP4 ((\t) + 5), r11, r12
 .endm
 
-.macro MF_Q4 t, wo
-    ldr     r7,  [r1, #(\wo + 4 * ((\t) + 1))]
-    ldr     r8,  [r1, #(\wo + 4 * ((\t) + 2))]
-    ldr     r9,  [r1, #(\wo + 4 * ((\t) + 3))]
-    ldr     r10, [r1, #(\wo + 4 * ((\t) + 4))]
-    ldr     r11, [r1, #(\wo + 4 * ((\t) + 5))]
-    ldr     lr,  [r1, #(\wo + 4 * ((\t) + 6))]
+.macro MF_Q4 t
+    ldmia   r1!, {r7, r8, r9, r10, r11, lr}
     MF_STEP4 (\t),     r12, r7
     MF_STEP4 ((\t) + 1), r7,  r8
     MF_STEP4 ((\t) + 2), r8,  r9
@@ -268,20 +251,15 @@
     MF_STEP4 ((\t) + 5), r11, lr
 .endm
 
-.macro MF_GROUP4 wo, so
-    /* W0..W6 -> F,G,H,I,J,K,L */
-    ldr     r7,  [r1, #(\wo + 0)]
-    ldr     r8,  [r1, #(\wo + 4)]
-    ldr     r9,  [r1, #(\wo + 8)]
-    ldr     r10, [r1, #(\wo + 12)]
-    ldr     r11, [r1, #(\wo + 16)]
-    ldr     r12, [r1, #(\wo + 20)]
-    ldr     lr,  [r1, #(\wo + 24)]
-
-    ldrsh   r3,  [r1, #(\wo - 2)]
+.macro MF_GROUP4 so
+    ldrsh   r3,  [r1, #-2]
     .if mf_edge == 1
         negs    r3, r3
     .endif
+
+    /* W0..W6 -> F,G,H,I,J,K,L */
+    ldmia   r1!, {r7, r8, r9, r10, r11, r12, lr}
+
     asrs    r5,  r7, #16
     .if mf_edge == 1
         negs    r5, r5
@@ -297,17 +275,15 @@
     .set mf_k, 0
     .rept 7
         .if (mf_k & 1)
-            MF_Q4 (6 + 6 * mf_k), \wo
+            MF_Q4 (6 + 6 * mf_k)
         .else
-            MF_P4 (6 + 6 * mf_k), \wo
+            MF_P4 (6 + 6 * mf_k)
         .endif
         .set mf_k, mf_k + 1
     .endr
 
     /* Last three steps t = 48, 49, 50. */
-    ldr     r7, [r1, #(\wo + 4 * 49)]
-    ldr     r8, [r1, #(\wo + 4 * 50)]
-    ldr     r9, [r1, #(\wo + 4 * 51)]
+    ldmia   r1!, {r7, r8, r9}
 
     MF_STEP4 48, r12, r7
     MF_STEP4 49, r7,  r8
@@ -361,10 +337,16 @@ mf_process_component_asm:
     MF_BITVAL mf_edge, 101
     MF_BITVAL mf_c0, 0
 
-    /* Outputs 0..5, 6..11, then 12..15. */
-    MF_GROUP6 4,  0
-    MF_GROUP6 16, 48
-    MF_GROUP4 28, 96
+    /* Outputs 0..5, 6..11, then 12..15.
+     * A six-output group consumes 53 words (212 bytes), but the next group
+     * starts only 6 samples (12 bytes) later, so the pointer moves back by
+     * 200 bytes between the groups. */
+    add     r1, r1, #4          /* W0 of the first group */
+    MF_GROUP6 0
+    sub     r1, r1, #200
+    MF_GROUP6 48
+    sub     r1, r1, #200
+    MF_GROUP4 96
 
     pop     {r0, r4-r11, lr}
     bx      lr
@@ -395,7 +377,7 @@ mf_process_component_asm:
 .thumb_func
 .global mf_load_block_asm
 mf_load_block_asm:
-    push    {r4-r7}
+    push    {r4-r7, r10, r11}
 
     add     r0, r0, r2, lsl #1      /* state + 2*offset */
     add     r0, r0, #(MF_ASM_TAPS * 2)
@@ -414,7 +396,104 @@ mf_load_block_asm:
     subs    r12, r12, #1
     bne     .Lmf_load_ch
 
-    pop     {r4-r7}
+    pop     {r4-r7, r10, r11}
+    bx      lr
+
+/* ------------------------------------------------------------------------- */
+/*
+ * void mf_copy51_asm(int16_t *dst, const int16_t *src)
+ *
+ * Copy 67 int16 samples (the 51 old + 16 new window of the 51-tap
+ * half-filter) from a 2-byte-aligned source to a 4-byte-aligned destination.
+ * The source is halfword aligned in the 102-tap history, so the word reads
+ * are deliberately unaligned single LDRs; the destination is aligned and
+ * uses STMIA.  This replaces the general memcpy call in the repeated-code
+ * fast path.
+ */
+.macro MF_COPY_WORDS8
+    ldr     r2, [r1, #0]
+    ldr     r3, [r1, #4]
+    ldr     r4, [r1, #8]
+    ldr     r5, [r1, #12]
+    ldr     r6, [r1, #16]
+    ldr     r7, [r1, #20]
+    ldr     r8, [r1, #24]
+    ldr     r9, [r1, #28]
+    stmia   r0!, {r2-r9}
+    add     r1, r1, #32
+.endm
+
+.thumb_func
+.global mf_copy51_asm
+mf_copy51_asm:
+    push    {r4-r9}
+
+    MF_COPY_WORDS8
+    MF_COPY_WORDS8
+    MF_COPY_WORDS8
+    MF_COPY_WORDS8
+
+    ldr     r2, [r1, #0]
+    str     r2, [r0], #4
+    ldrh    r2, [r1, #4]
+    strh    r2, [r0]
+
+    pop     {r4-r9}
+    bx      lr
+
+/* ------------------------------------------------------------------------- */
+/*
+ * void mf_mirror_asm(int32_t *src, int32_t *dst)
+ *
+ * Copy 16 int32 values (the first 16 entries of the z ring) to the mirror
+ * slots at the end of the ring.  Called only when z_pos wraps to zero.
+ */
+.thumb_func
+.global mf_mirror_asm
+mf_mirror_asm:
+    push    {r4-r11}
+    ldmia   r0!, {r4-r11}
+    stmia   r1!, {r4-r11}
+    ldmia   r0!, {r4-r11}
+    stmia   r1!, {r4-r11}
+    pop     {r4-r11}
+    bx      lr
+
+/* ------------------------------------------------------------------------- */
+/*
+ * void mf_combine_asm(const int32_t *znew, int32_t *out,
+ *                     const int32_t *zold)
+ *
+ * out points at output[0].i or output[0].q; consecutive outputs are 8 bytes
+ * apart.  znew and zold are both 16 contiguous int32 values.  Only
+ * caller-saved registers are used.
+ */
+.macro MF_COMBINE_ONE j
+    ldr     r3,  [r0, #(4 * (\j))]
+    ldr     r12, [r2, #(4 * (\j))]
+    add     r3,  r3, r12
+    str     r3,  [r1, #(8 * (\j))]
+.endm
+
+.thumb_func
+.global mf_combine_asm
+mf_combine_asm:
+    MF_COMBINE_ONE 0
+    MF_COMBINE_ONE 1
+    MF_COMBINE_ONE 2
+    MF_COMBINE_ONE 3
+    MF_COMBINE_ONE 4
+    MF_COMBINE_ONE 5
+    MF_COMBINE_ONE 6
+    MF_COMBINE_ONE 7
+    MF_COMBINE_ONE 8
+    MF_COMBINE_ONE 9
+    MF_COMBINE_ONE 10
+    MF_COMBINE_ONE 11
+    MF_COMBINE_ONE 12
+    MF_COMBINE_ONE 13
+    MF_COMBINE_ONE 14
+    MF_COMBINE_ONE 15
     bx      lr
 
 /* ------------------------------------------------------------------------- */

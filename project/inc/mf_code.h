@@ -45,4 +45,24 @@
     (((uint64_t)MF_BPSK_CODE_BITS_W2) |                                \
      (((uint64_t)MF_BPSK_CODE_BITS_W3) << 32))
 
+/*
+ * Compile-time test for the common "two repetitions of the same 51-chip
+ * code" case.  When this is true, the 102-tap matched filter can be computed
+ * as a 51-tap matched filter plus a 51-sample delay:
+ *
+ *     y[n] = z[n] + z[n - 51]
+ *
+ * which halves the number of MACs.  The test uses only 32-bit
+ * expressions so it works in the C preprocessor on every host.
+ */
+#define MF_CODE_IS_REPEATED_51                                         \
+    ((((MF_BPSK_CODE_BITS_W0) & 0x1FFFu) ==                           \
+      (((MF_BPSK_CODE_BITS_W1) >> 19) & 0x1FFFu)) &&                  \
+     (((MF_BPSK_CODE_BITS_W0) >> 13) ==                               \
+      ((MF_BPSK_CODE_BITS_W2) & 0x7FFFFu)) &&                         \
+     (((MF_BPSK_CODE_BITS_W1) & 0x1FFFu) ==                           \
+      (((MF_BPSK_CODE_BITS_W2) >> 19) & 0x1FFFu)) &&                  \
+     ((((MF_BPSK_CODE_BITS_W1) >> 13) & 0x3Fu) ==                     \
+      ((MF_BPSK_CODE_BITS_W3) & 0x3Fu)))
+
 #endif /* MF_CODE_H_ */

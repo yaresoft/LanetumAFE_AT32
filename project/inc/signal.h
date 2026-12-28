@@ -246,6 +246,18 @@ extern "C" {
 #define MF_BLOCKS               32      /* windows stored before folding */
 #define MF_HISTORY_LEN          (MF_TAPS + DDC_OUTPUT_SAMPLES * MF_BLOCKS + 2)
 
+/*
+ * A repeated 102-chip code is processed as a 51-tap filter plus a 51-sample
+ * delay.  The 51-tap outputs are kept in a small circular buffer.  128 is a
+ * power of two, holds more than the required 51+16 samples, and leaves the
+ * current block and the 51-sample-old block disjoint in the ring.
+ * The 16 words at the end mirror the first 16 ring entries so that the
+ * 51-sample-old block is always contiguous even when it wraps the ring.
+ */
+#define MF_Z_RING               128
+#define MF_Z_MIRROR             16
+#define MF_Z_STORE              (MF_Z_RING + MF_Z_MIRROR)
+
 /* ------------------------------------------------------------------------- */
 /* Data types                                                                */
 /* ------------------------------------------------------------------------- */
@@ -272,6 +284,14 @@ typedef struct
 
     /* Sample offset of the current 102+16 window; multiple of 16. */
     uint32_t offset;
+
+    /*
+     * Only used when MF_CODE_IS_REPEATED_51 is true: z[n] of the 51-tap
+     * half filter, indexed by the absolute output sample number modulo
+     * MF_Z_RING.
+     */
+    int32_t zhist[DDC_CHANNELS][2][MF_Z_STORE];
+    uint32_t z_pos;
 } mf_state_t;
 
 typedef struct
