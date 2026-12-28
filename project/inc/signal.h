@@ -30,9 +30,9 @@
  *      compaction stages separately with DWT->CYCCNT; the specification
  *      limit is 12,902 cycles/call.
  *
- *      DDC_FIR_DUAL_OUTPUT selects the production dual-output FIR kernel
- *      (1) or the original one-output kernel (0) for A/B measurements.
- *      Both are bit-exact.
+ *      DDC_FIR_QUAD_OUTPUT selects the production four-output FIR kernel
+ *      (1).  DDC_FIR_DUAL_OUTPUT / the single-output kernel remain for A/B
+ *      measurements and as fallbacks; all variants are bit-exact.
  */
 
 #ifndef USER_SIGNAL_H_
@@ -92,7 +92,7 @@ extern "C" {
  * the two experiments).
  */
 #ifndef DDC_CIC_UNROLL
-#define DDC_CIC_UNROLL          1
+#define DDC_CIC_UNROLL          4
 #endif
 
 /*
@@ -174,13 +174,30 @@ extern "C" {
  * FIR kernel selection.
  *
  *   1 = dual-output kernel: two adjacent outputs share each coefficient
- *       pair load and each loop iteration.  This is the production default.
+ *       pair load and each loop iteration.
  *   0 = one-output-at-a-time kernel, retained for A/B cycle measurements.
+ *   Used when DDC_FIR_QUAD_OUTPUT is 0; otherwise the four-output kernel
+ *   below takes precedence.
  *
  * Both kernels are bit-exact; only the instruction schedule differs.
  */
 #ifndef DDC_FIR_DUAL_OUTPUT
 #define DDC_FIR_DUAL_OUTPUT     1
+#endif
+
+/*
+ * Four-output FIR kernel.
+ *
+ *   1 = process four adjacent outputs together, sharing every coefficient
+ *       load across four MACs and reusing the overlapping sample-pair words
+ *       through a sliding window (default).
+ *   0 = use the older dual-output / single-output kernels above.
+ *
+ * This kernel is specialized for the 49-tap symmetric filter.  It is
+ * bit-exact with the dual-output kernel.
+ */
+#ifndef DDC_FIR_QUAD_OUTPUT
+#define DDC_FIR_QUAD_OUTPUT     1
 #endif
 
 /*

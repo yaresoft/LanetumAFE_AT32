@@ -219,6 +219,15 @@ _Static_assert((DDC_FIR_NEW_OFFSET == DDC_FIR_HISTORY_LEN - DDC_CIC_OUTPUT_SAMPL
                "FIR new-sample offset mismatch");
 #endif
 
+#if DDC_FIR_QUAD_OUTPUT
+_Static_assert(DDC_FIR_TAPS == 49,
+               "four-output FIR kernel is specialized for 49 taps");
+_Static_assert(DDC_FIR_PAIRS == 12,
+               "four-output FIR kernel is specialized for 12 coefficient pairs");
+_Static_assert((DDC_OUTPUT_SAMPLES % 4) == 0,
+               "four-output FIR kernel needs a multiple of four outputs");
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* FIR coefficients                                                          */
 /* ------------------------------------------------------------------------- */
@@ -578,11 +587,109 @@ void ddc_fir_output2(const int16_t *x0, const int16_t *x1,
     *y1 = ddc_fir_quantize(acc1);
 }
 
+#if DDC_FIR_QUAD_OUTPUT && (DDC_FIR_TAPS == 49)
+/*
+ * Four-output form.  Four adjacent outputs use windows that are offset by
+ * one 32-bit sample pair per output.  The forward half therefore needs the
+ * 15 words W[0..14] and the reverse half the 15 words W[12..26]; the two
+ * ranges overlap in W[12..14].  A four-word sliding register window loads
+ * each of the 27 unique words exactly once, and each coefficient pair is
+ * loaded once for four MACs.  The centre samples are already available as
+ * the low halves of W[24..26], except for the fourth output.
+ */
+#define DDC_FIR4_ACC(coefs, k, a, b, c, d)             \
+    do                                                 \
+    {                                                  \
+        uint32_t ddc_c_ = (coefs)[(k)];                \
+        acc0 = DDC_SMLAD(ddc_c_, (a), acc0);           \
+        acc1 = DDC_SMLAD(ddc_c_, (b), acc1);           \
+        acc2 = DDC_SMLAD(ddc_c_, (c), acc2);           \
+        acc3 = DDC_SMLAD(ddc_c_, (d), acc3);           \
+    } while (0)
+
+#define DDC_FIR4_STEP(coefs, k, a, b, c, d, load_off)  \
+    do                                                 \
+    {                                                  \
+        DDC_FIR4_ACC(coefs, k, a, b, c, d);            \
+        (a) = ddc_ld32(x + (load_off));                \
+    } while (0)
+
+#define DDC_FIR4_FWD(k, a, b, c, d)                    \
+    DDC_FIR4_STEP(ddc_fir_pair_fwd, k, a, b, c, d,     \
+                  (2 * ((k) + 4)))
+#define DDC_FIR4_REV(k, a, b, c, d)                    \
+    DDC_FIR4_STEP(ddc_fir_pair_rev, k, a, b, c, d,     \
+                  (2 * (16 + (k))))
+
+static inline __attribute__((always_inline))
+void ddc_fir_output4(const int16_t *x, int16_t *y)
+{
+    int32_t acc0 = 0;
+    int32_t acc1 = 0;
+    int32_t acc2 = 0;
+    int32_t acc3 = 0;
+    uint32_t a = ddc_ld32(x + 0);
+    uint32_t b = ddc_ld32(x + 2);
+    uint32_t c = ddc_ld32(x + 4);
+    uint32_t d = ddc_ld32(x + 6);
+
+    DDC_FIR4_FWD(0,  a, b, c, d);
+    DDC_FIR4_FWD(1,  b, c, d, a);
+    DDC_FIR4_FWD(2,  c, d, a, b);
+    DDC_FIR4_FWD(3,  d, a, b, c);
+    DDC_FIR4_FWD(4,  a, b, c, d);
+    DDC_FIR4_FWD(5,  b, c, d, a);
+    DDC_FIR4_FWD(6,  c, d, a, b);
+    DDC_FIR4_FWD(7,  d, a, b, c);
+    DDC_FIR4_FWD(8,  a, b, c, d);
+    DDC_FIR4_FWD(9,  b, c, d, a);
+    DDC_FIR4_FWD(10, c, d, a, b);
+    DDC_FIR4_ACC(ddc_fir_pair_fwd, 11, d, a, b, c);
+
+    /* After the forward pass a,b,c hold W[12],W[13],W[14]. */
+    d = ddc_ld32(x + 2 * 15);
+
+    DDC_FIR4_REV(0,  a, b, c, d);
+    DDC_FIR4_REV(1,  b, c, d, a);
+    DDC_FIR4_REV(2,  c, d, a, b);
+    DDC_FIR4_REV(3,  d, a, b, c);
+    DDC_FIR4_REV(4,  a, b, c, d);
+    DDC_FIR4_REV(5,  b, c, d, a);
+    DDC_FIR4_REV(6,  c, d, a, b);
+    DDC_FIR4_REV(7,  d, a, b, c);
+    DDC_FIR4_REV(8,  a, b, c, d);
+    DDC_FIR4_REV(9,  b, c, d, a);
+    DDC_FIR4_REV(10, c, d, a, b);
+    DDC_FIR4_ACC(ddc_fir_pair_rev, 11, d, a, b, c);
+
+    /* Low halves of W[24..26] are x[48], x[50], x[52]. */
+    acc0 += (int32_t)ddc_fir_coef[0] * (int32_t)(int16_t)a;
+    acc1 += (int32_t)ddc_fir_coef[0] * (int32_t)(int16_t)b;
+    acc2 += (int32_t)ddc_fir_coef[0] * (int32_t)(int16_t)c;
+    acc3 += (int32_t)ddc_fir_coef[0] * (int32_t)x[54];
+
+    y[0] = ddc_fir_quantize(acc0);
+    y[1] = ddc_fir_quantize(acc1);
+    y[2] = ddc_fir_quantize(acc2);
+    y[3] = ddc_fir_quantize(acc3);
+}
+
+#undef DDC_FIR4_ACC
+#undef DDC_FIR4_STEP
+#undef DDC_FIR4_FWD
+#undef DDC_FIR4_REV
+#endif /* DDC_FIR_QUAD_OUTPUT && (DDC_FIR_TAPS == 49) */
+
 static inline void ddc_fir_run(const int16_t *hist, int16_t *out)
 {
     int j;
 
-#if DDC_FIR_DUAL_OUTPUT
+#if DDC_FIR_QUAD_OUTPUT && (DDC_FIR_TAPS == 49)
+    for (j = 0; j < DDC_OUTPUT_SAMPLES; j += 4)
+    {
+        ddc_fir_output4(hist + 2 + 2 * j, &out[j]);
+    }
+#elif DDC_FIR_DUAL_OUTPUT
     for (j = 0; j < DDC_OUTPUT_SAMPLES; j += 2)
     {
         /* output j sees x[2j-80] .. x[2j]; the window starts at 2 + 2j */
