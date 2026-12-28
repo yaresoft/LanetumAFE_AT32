@@ -34,7 +34,7 @@ static QueueHandle_t g_job_queue;
 /* ===== 命令队列：spiTask 完成一帧 -> cmdProcessorTask 处理 ===== */
 #define CMD_QUEUE_DEPTH  3
 static QueueHandle_t g_cmd_queue;
-__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2560*32];
+__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2560*16];
 __attribute__((aligned(4))) volatile  uint16_t ADC_RAW[DDC_CHANNELS][DDC_INPUT_SAMPLES];
 __attribute__((aligned(4))) volatile  ddc_iq_t DDC_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 __attribute__((aligned(4))) volatile  mf_iq32_t MF_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
@@ -788,7 +788,7 @@ void cmdProcessorTask(void *pvParameters)
 								memcpy(&packet->payload.data[1016],&ADC_Capture[packet->payload.offset+40960],packet->payload.len/4);
 								memcpy(&packet->payload.data[1524],&ADC_Capture[packet->payload.offset+40960+20480],packet->payload.len/4);
 							}
-							if(packet->payload.offset>=19812)
+							if(packet->payload.offset>=9906)
 							{
 								ADC_Capture_Ready1=0;
 								ADC_Capture_Ready2=0;
@@ -1023,10 +1023,10 @@ void ddcTask(void *pvParameters)
 
 	if((notifyBits & EV_ADC_DATA0_RDY)!= 0)
 	{
-		DDC_ProcessInterleaved(&ddc_state,
-		                       (const uint16_t *)&adc1_buffer[0],
-		                       (const uint16_t *)&adc2_buffer[0],
-		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
+//		DDC_ProcessInterleaved(&ddc_state,
+//		                       (const uint16_t *)&adc1_buffer[0],
+//		                       (const uint16_t *)&adc2_buffer[0],
+//		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
 		MF_Process(&mf_state,
 		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
 		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
@@ -1034,10 +1034,10 @@ void ddcTask(void *pvParameters)
 	}
 	if((notifyBits & EV_ADC_DATA1_RDY)!= 0)
 	{
-		DDC_ProcessInterleaved(&ddc_state,
-		                       (const uint16_t *)&adc1_buffer[1280],
-		                       (const uint16_t *)&adc2_buffer[1280],
-		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
+//		DDC_ProcessInterleaved(&ddc_state,
+//		                       (const uint16_t *)&adc1_buffer[1280],
+//		                       (const uint16_t *)&adc2_buffer[1280],
+//		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
 		MF_Process(&mf_state,
 		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
 		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
