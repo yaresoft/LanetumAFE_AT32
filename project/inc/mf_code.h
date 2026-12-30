@@ -29,10 +29,10 @@
 #define MF_BPSK_CODE_BITS_W0   0xc5e51841
 #endif
 #ifndef MF_BPSK_CODE_BITS_W1
-#define MF_BPSK_CODE_BITS_W1   0xc209bb49
+#define MF_BPSK_CODE_BITS_W1   0xc254bb49
 #endif
 #ifndef MF_BPSK_CODE_BITS_W2
-#define MF_BPSK_CODE_BITS_W2   0xda4e2f28
+#define MF_BPSK_CODE_BITS_W2   0xd4657f28
 #endif
 #ifndef MF_BPSK_CODE_BITS_W3
 #define MF_BPSK_CODE_BITS_W3   0x0000000d

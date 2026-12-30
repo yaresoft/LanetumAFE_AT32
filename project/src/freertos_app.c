@@ -34,17 +34,17 @@ static QueueHandle_t g_job_queue;
 /* ===== 命令队列：spiTask 完成一帧 -> cmdProcessorTask 处理 ===== */
 #define CMD_QUEUE_DEPTH  3
 static QueueHandle_t g_cmd_queue;
-__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[2560*16];
+__attribute__((aligned(4))) volatile  uint8_t ADC_Capture[4][2048*4];
 __attribute__((aligned(4))) volatile  uint16_t ADC_RAW[DDC_CHANNELS][DDC_INPUT_SAMPLES];
 __attribute__((aligned(4))) volatile  ddc_iq_t DDC_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 __attribute__((aligned(4))) volatile  mf_iq32_t MF_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 static mf_state_t mf_state;
-volatile int ADC_Capture_Index1=0;
-volatile int ADC_Capture_Index2=0;
+volatile int ADC_Capture_Index=0;
+volatile int ADC_Capture_Ready=0;
 volatile int ADC_DATA0_Ready=0;
 volatile int ADC_DATA1_Ready=0;
-volatile int ADC_Capture_Ready1=0;
-volatile int ADC_Capture_Ready2=0;
+
+
 volatile int ADC_Overflow_Count1=0;
 volatile int ADC_Overflow_Count2=0;
 uint32_t idleCount = 0;
@@ -778,20 +778,20 @@ void cmdProcessorTask(void *pvParameters)
 				case AFE_ADC_READ:
 					if(packet->payload.len<=sizeof(packet->payload.data))
 					{
-						if(ADC_Capture_Ready1&&ADC_Capture_Ready2)
+						if(ADC_Capture_Ready)
 						{
 
 							if(packet->payload.offset+packet->payload.len<sizeof(ADC_Capture))
 							{
-								memcpy(&packet->payload.data[0],&ADC_Capture[packet->payload.offset],packet->payload.len/4);
-								memcpy(&packet->payload.data[508],&ADC_Capture[packet->payload.offset+20480],packet->payload.len/4);
-								memcpy(&packet->payload.data[1016],&ADC_Capture[packet->payload.offset+40960],packet->payload.len/4);
-								memcpy(&packet->payload.data[1524],&ADC_Capture[packet->payload.offset+40960+20480],packet->payload.len/4);
+								memcpy(&packet->payload.data[0],&ADC_Capture[0][packet->payload.offset],packet->payload.len/4);
+								memcpy(&packet->payload.data[508],&ADC_Capture[1][packet->payload.offset],packet->payload.len/4);
+								memcpy(&packet->payload.data[1016],&ADC_Capture[2][packet->payload.offset],packet->payload.len/4);
+								memcpy(&packet->payload.data[1524],&ADC_Capture[3][packet->payload.offset],packet->payload.len/4);
 							}
-							if(packet->payload.offset>=9906)
+							if(packet->payload.offset>=7620)
 							{
-								ADC_Capture_Ready1=0;
-								ADC_Capture_Ready2=0;
+								ADC_Capture_Index=0;
+								ADC_Capture_Ready=0;
 							}
 							LastResponse=AFE_RESP_OK;
 						}else
@@ -801,8 +801,6 @@ void cmdProcessorTask(void *pvParameters)
 
 					}else
 					{
-						packet->payload.data[0]=ADC_Capture_Ready1;
-						packet->payload.data[1]=ADC_Capture_Ready2;
 						LastResponse=AFE_RESP_FAILED;
 					}
 					LastCommand=AFE_ADC_READ;
@@ -1013,6 +1011,7 @@ void ddcTask(void *pvParameters)
 	uint32_t notifyBits;
 	DDC_Init(&ddc_state);
 	MF_Init(&mf_state);
+	int n=0;
   /* Infinite loop */
   while(1)
   {
@@ -1023,24 +1022,73 @@ void ddcTask(void *pvParameters)
 
 	if((notifyBits & EV_ADC_DATA0_RDY)!= 0)
 	{
-//		DDC_ProcessInterleaved(&ddc_state,
-//		                       (const uint16_t *)&adc1_buffer[0],
-//		                       (const uint16_t *)&adc2_buffer[0],
-//		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
-		MF_Process(&mf_state,
-		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
-		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
+		DDC_ProcessInterleaved(&ddc_state,
+		                       (const uint16_t *)&adc1_buffer[0],
+		                       (const uint16_t *)&adc2_buffer[0],
+		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
+		if(!ADC_Capture_Ready)
+		{
+//			for(int i=0;i<DDC_OUTPUT_SAMPLES;i++)
+//			{
+//				DDC_OUT[0][i].i=i-8+n*16;
+//				DDC_OUT[0][i].q=i-8+n*16;
+//				DDC_OUT[1][i].i=i-8+n*16;
+//				DDC_OUT[1][i].q=i-8+n*16;
+//				DDC_OUT[2][i].i=i-8+n*16;
+//				DDC_OUT[2][i].q=i-8+n*16;
+//				DDC_OUT[3][i].i=i-8+n*16;
+//				DDC_OUT[3][i].q=i-8+n*16;
+//			}
+//			n++;
+			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(DDC_OUT[0])],&DDC_OUT[0],sizeof(DDC_OUT[0]));
+			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(DDC_OUT[1])],&DDC_OUT[1],sizeof(DDC_OUT[1]));
+			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(DDC_OUT[2])],&DDC_OUT[2],sizeof(DDC_OUT[2]));
+			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(DDC_OUT[3])],&DDC_OUT[3],sizeof(DDC_OUT[3]));
+			ADC_Capture_Index+=1;
+			if(ADC_Capture_Index>=128)
+			{
+				ADC_Capture_Ready=1;
+			}
+		}
+
+//		MF_Process(&mf_state,
+//		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
+//		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
 
 	}
 	if((notifyBits & EV_ADC_DATA1_RDY)!= 0)
 	{
-//		DDC_ProcessInterleaved(&ddc_state,
-//		                       (const uint16_t *)&adc1_buffer[1280],
-//		                       (const uint16_t *)&adc2_buffer[1280],
-//		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
-		MF_Process(&mf_state,
-		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
-		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
+		DDC_ProcessInterleaved(&ddc_state,
+		                       (const uint16_t *)&adc1_buffer[1280],
+		                       (const uint16_t *)&adc2_buffer[1280],
+		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
+		if(!ADC_Capture_Ready)
+		{
+//			for(int i=0;i<DDC_OUTPUT_SAMPLES;i++)
+//			{
+//				DDC_OUT[0][i].i=i-8+n*16;
+//				DDC_OUT[0][i].q=i-8+n*16;
+//				DDC_OUT[1][i].i=i-8+n*16;
+//				DDC_OUT[1][i].q=i-8+n*16;
+//				DDC_OUT[2][i].i=i-8+n*16;
+//				DDC_OUT[2][i].q=i-8+n*16;
+//				DDC_OUT[3][i].i=i-8+n*16;
+//				DDC_OUT[3][i].q=i-8+n*16;
+//			}
+//			n++;
+			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(DDC_OUT[0])],&DDC_OUT[0],sizeof(DDC_OUT[0]));
+			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(DDC_OUT[1])],&DDC_OUT[1],sizeof(DDC_OUT[1]));
+			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(DDC_OUT[2])],&DDC_OUT[2],sizeof(DDC_OUT[2]));
+			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(DDC_OUT[3])],&DDC_OUT[3],sizeof(DDC_OUT[3]));
+			ADC_Capture_Index+=1;
+			if(ADC_Capture_Index>=128)
+			{
+				ADC_Capture_Ready=1;
+			}
+		}
+//		MF_Process(&mf_state,
+//		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
+//		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
 
 	}
 
