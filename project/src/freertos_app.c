@@ -1026,6 +1026,11 @@ void ddcTask(void *pvParameters)
 		                       (const uint16_t *)&adc1_buffer[0],
 		                       (const uint16_t *)&adc2_buffer[0],
 		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
+
+		MF_Process(&mf_state,
+		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
+		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
+
 		if(!ADC_Capture_Ready)
 		{
 //			for(int i=0;i<DDC_OUTPUT_SAMPLES;i++)
@@ -1040,20 +1045,16 @@ void ddcTask(void *pvParameters)
 //				DDC_OUT[3][i].q=i-8+n*16;
 //			}
 //			n++;
-			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(DDC_OUT[0])],&DDC_OUT[0],sizeof(DDC_OUT[0]));
-			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(DDC_OUT[1])],&DDC_OUT[1],sizeof(DDC_OUT[1]));
-			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(DDC_OUT[2])],&DDC_OUT[2],sizeof(DDC_OUT[2]));
-			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(DDC_OUT[3])],&DDC_OUT[3],sizeof(DDC_OUT[3]));
+			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(MF_OUT[0])],&MF_OUT[0],sizeof(MF_OUT[0]));
+			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(MF_OUT[1])],&MF_OUT[1],sizeof(MF_OUT[1]));
+			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(MF_OUT[2])],&MF_OUT[2],sizeof(MF_OUT[2]));
+			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(MF_OUT[3])],&MF_OUT[3],sizeof(MF_OUT[3]));
 			ADC_Capture_Index+=1;
 			if(ADC_Capture_Index>=128)
 			{
 				ADC_Capture_Ready=1;
 			}
 		}
-
-//		MF_Process(&mf_state,
-//		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
-//		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
 
 	}
 	if((notifyBits & EV_ADC_DATA1_RDY)!= 0)
@@ -1062,6 +1063,10 @@ void ddcTask(void *pvParameters)
 		                       (const uint16_t *)&adc1_buffer[1280],
 		                       (const uint16_t *)&adc2_buffer[1280],
 		                       (ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT);
+
+		MF_Process(&mf_state,
+		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
+		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
 		if(!ADC_Capture_Ready)
 		{
 //			for(int i=0;i<DDC_OUTPUT_SAMPLES;i++)
@@ -1076,19 +1081,16 @@ void ddcTask(void *pvParameters)
 //				DDC_OUT[3][i].q=i-8+n*16;
 //			}
 //			n++;
-			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(DDC_OUT[0])],&DDC_OUT[0],sizeof(DDC_OUT[0]));
-			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(DDC_OUT[1])],&DDC_OUT[1],sizeof(DDC_OUT[1]));
-			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(DDC_OUT[2])],&DDC_OUT[2],sizeof(DDC_OUT[2]));
-			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(DDC_OUT[3])],&DDC_OUT[3],sizeof(DDC_OUT[3]));
+			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(MF_OUT[0])],&MF_OUT[0],sizeof(MF_OUT[0]));
+			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(MF_OUT[1])],&MF_OUT[1],sizeof(MF_OUT[1]));
+			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(MF_OUT[2])],&MF_OUT[2],sizeof(MF_OUT[2]));
+			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(MF_OUT[3])],&MF_OUT[3],sizeof(MF_OUT[3]));
 			ADC_Capture_Index+=1;
 			if(ADC_Capture_Index>=128)
 			{
 				ADC_Capture_Ready=1;
 			}
 		}
-//		MF_Process(&mf_state,
-//		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
-//		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
 
 	}
 
