@@ -465,6 +465,21 @@ void MF_Process(
     mf_iq32_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES]
 );
 
+/**
+ * @brief  Scale full-precision matched-filter output to 16-bit I/Q.
+ *
+ * @param  input   full-precision MF output, 16 complex samples per channel
+ * @param  output  16-bit I/Q output, same block size
+ *
+ * Each I and Q value is arithmetic-shifted right by 4 bits and then
+ * truncated to 16 bits.  The packed output layout matches ddc_iq_t
+ * (int16_t i followed by int16_t q).  Both buffers must be 4-byte aligned.
+ */
+void MF_Scale(
+    const mf_iq32_t input[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
+    ddc_iq_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES]
+);
+
 #ifdef __cplusplus
 }
 #endif

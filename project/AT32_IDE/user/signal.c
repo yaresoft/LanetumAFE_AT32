@@ -1308,6 +1308,44 @@ void MF_Process(
 }
 
 /* ------------------------------------------------------------------------- */
+/* 16-bit matched-filter output scaling                                      */
+/* ------------------------------------------------------------------------- */
+#if defined(__arm__)
+extern void mf_scale_asm(const mf_iq32_t *input, ddc_iq_t *output);
+
+__asm__(
+    ".syntax unified\n"
+    ".include \"mf_scale_kernel.inc\"\n"
+);
+#endif
+
+void MF_Scale(
+    const mf_iq32_t input[DDC_CHANNELS][DDC_OUTPUT_SAMPLES],
+    ddc_iq_t output[DDC_CHANNELS][DDC_OUTPUT_SAMPLES])
+{
+    if (input == NULL || output == NULL)
+    {
+        return;
+    }
+
+#if defined(__arm__)
+    mf_scale_asm(&input[0][0], &output[0][0]);
+#else
+    int ch;
+    int j;
+
+    for (ch = 0; ch < DDC_CHANNELS; ch++)
+    {
+        for (j = 0; j < DDC_OUTPUT_SAMPLES; j++)
+        {
+            output[ch][j].i = (int16_t)(input[ch][j].i >> 4);
+            output[ch][j].q = (int16_t)(input[ch][j].q >> 4);
+        }
+    }
+#endif
+}
+
+/* ------------------------------------------------------------------------- */
 /* Cycle measurement                                                         */
 /* ------------------------------------------------------------------------- */
 /*
