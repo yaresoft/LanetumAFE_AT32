@@ -38,6 +38,7 @@ __attribute__((aligned(4))) volatile  uint8_t ADC_Capture[4][2048*4];
 __attribute__((aligned(4))) volatile  uint16_t ADC_RAW[DDC_CHANNELS][DDC_INPUT_SAMPLES];
 __attribute__((aligned(4))) volatile  ddc_iq_t DDC_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 __attribute__((aligned(4))) volatile  mf_iq32_t MF_OUT[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
+__attribute__((aligned(4))) ddc_iq_t MF_SCALED[DDC_CHANNELS][DDC_OUTPUT_SAMPLES];
 static mf_state_t mf_state;
 volatile int ADC_Capture_Index=0;
 volatile int ADC_Capture_Ready=0;
@@ -1030,7 +1031,7 @@ void ddcTask(void *pvParameters)
 		MF_Process(&mf_state,
 		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
 		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
-
+		MF_Scale((const mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT, MF_SCALED);
 		if(!ADC_Capture_Ready)
 		{
 //			for(int i=0;i<DDC_OUTPUT_SAMPLES;i++)
@@ -1045,10 +1046,10 @@ void ddcTask(void *pvParameters)
 //				DDC_OUT[3][i].q=i-8+n*16;
 //			}
 //			n++;
-			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(MF_OUT[0])],&MF_OUT[0],sizeof(MF_OUT[0]));
-			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(MF_OUT[1])],&MF_OUT[1],sizeof(MF_OUT[1]));
-			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(MF_OUT[2])],&MF_OUT[2],sizeof(MF_OUT[2]));
-			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(MF_OUT[3])],&MF_OUT[3],sizeof(MF_OUT[3]));
+			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(MF_SCALED[0])],&MF_SCALED[0],sizeof(MF_SCALED[0]));
+			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(MF_SCALED[1])],&MF_SCALED[1],sizeof(MF_SCALED[1]));
+			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(MF_SCALED[2])],&MF_SCALED[2],sizeof(MF_SCALED[2]));
+			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(MF_SCALED[3])],&MF_SCALED[3],sizeof(MF_SCALED[3]));
 			ADC_Capture_Index+=1;
 			if(ADC_Capture_Index>=128)
 			{
@@ -1067,6 +1068,7 @@ void ddcTask(void *pvParameters)
 		MF_Process(&mf_state,
 		           (const ddc_iq_t (*)[DDC_OUTPUT_SAMPLES])DDC_OUT,
 		           (mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT);
+		MF_Scale((const mf_iq32_t (*)[DDC_OUTPUT_SAMPLES])MF_OUT, MF_SCALED);
 		if(!ADC_Capture_Ready)
 		{
 //			for(int i=0;i<DDC_OUTPUT_SAMPLES;i++)
@@ -1081,10 +1083,10 @@ void ddcTask(void *pvParameters)
 //				DDC_OUT[3][i].q=i-8+n*16;
 //			}
 //			n++;
-			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(MF_OUT[0])],&MF_OUT[0],sizeof(MF_OUT[0]));
-			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(MF_OUT[1])],&MF_OUT[1],sizeof(MF_OUT[1]));
-			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(MF_OUT[2])],&MF_OUT[2],sizeof(MF_OUT[2]));
-			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(MF_OUT[3])],&MF_OUT[3],sizeof(MF_OUT[3]));
+			memcpy(&ADC_Capture[0][ADC_Capture_Index*sizeof(MF_SCALED[0])],&MF_SCALED[0],sizeof(MF_SCALED[0]));
+			memcpy(&ADC_Capture[1][ADC_Capture_Index*sizeof(MF_SCALED[1])],&MF_SCALED[1],sizeof(MF_SCALED[1]));
+			memcpy(&ADC_Capture[2][ADC_Capture_Index*sizeof(MF_SCALED[2])],&MF_SCALED[2],sizeof(MF_SCALED[2]));
+			memcpy(&ADC_Capture[3][ADC_Capture_Index*sizeof(MF_SCALED[3])],&MF_SCALED[3],sizeof(MF_SCALED[3]));
 			ADC_Capture_Index+=1;
 			if(ADC_Capture_Index>=128)
 			{

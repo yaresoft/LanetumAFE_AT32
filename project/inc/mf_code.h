@@ -26,16 +26,16 @@
  * depend on the sign pattern.
  */
 #ifndef MF_BPSK_CODE_BITS_W0
-#define MF_BPSK_CODE_BITS_W0   0xc5e51841
+#define MF_BPSK_CODE_BITS_W0   0xDEEF849F
 #endif
 #ifndef MF_BPSK_CODE_BITS_W1
-#define MF_BPSK_CODE_BITS_W1   0xc254bb49
+#define MF_BPSK_CODE_BITS_W1   0x2A56470F
 #endif
 #ifndef MF_BPSK_CODE_BITS_W2
-#define MF_BPSK_CODE_BITS_W2   0xd4657f28
+#define MF_BPSK_CODE_BITS_W2   0x7A8CA139
 #endif
 #ifndef MF_BPSK_CODE_BITS_W3
-#define MF_BPSK_CODE_BITS_W3   0x0000000d
+#define MF_BPSK_CODE_BITS_W3   0x00000023
 #endif
 
 #define MF_BPSK_CODE_BITS_LO                                           \
